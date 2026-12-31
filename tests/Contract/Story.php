@@ -86,7 +86,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...SavedCardStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...SandboxStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...SavedCardStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...SandboxStories::all(), ...CountryStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -256,8 +256,9 @@ final class Story
             self::inBrowser('approve.mjs', $address, $approves ? 'approve' : 'refuse');
         } else {
             $links = self::linksOf($address);
-            if (isset($links['testmode_simulate_scan_url'])) { // The page shows a code to scan first.
-                $links = self::linksOf((string) $links['testmode_simulate_scan_url']);
+            $scanned = $links['testmode_simulate_scan_url'] ?? $links['testmode_url'] ?? null;
+            if (is_string($scanned)) { // The page shows a code to scan first.
+                $links = self::linksOf($scanned);
             }
             self::open((string) ($links[$approves ? 'redirect_url_success' : 'redirect_url_failure'] ?? $links[$approves ? 'notify_url_success' : 'notify_url_failure']));
         }
@@ -641,7 +642,7 @@ final class Story
             // Stripe writes events for its newest API version, in which a refund names its customer.
             $isNamed = $object->object !== 'refund' || ! Version::isBefore('2026-07-29.dahlia');
             $id = (string) ($object->id ?? $object->object); // Settings have no ID.
-            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $id === $this->customer || isset($this->met[$id]);
+            $isMet = ($this->customer !== '' && ($object->customer ?? null) === $this->customer && $isNamed) || $id === $this->customer || (isset($this->met[$id]) && $object->object !== 'cash_balance'); // Which belongs to a customer and has no ID.
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
             // The first settings of an account, which it only gets once at Stripe.
@@ -651,6 +652,8 @@ final class Story
                 $isLeftOut = $isLeftOut || isset($held[$id]);
                 $held[$id] = true;
             }
+            // The number of the next invoice, which the fake leaves out. Stripe sends it up to half a minute later.
+            $isLeftOut = $isLeftOut || ($event->type === 'customer.updated' && isset($event->data->previous_attributes) && $event->data->previous_attributes->keys() === ['next_invoice_sequence']);
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }

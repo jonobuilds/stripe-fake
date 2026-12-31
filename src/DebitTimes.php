@@ -30,6 +30,11 @@ final readonly class DebitTimes implements Deadlines
             if ($payment->status !== 'processing' || $payment->latestCharge === null) {
                 continue;
             }
+            if ($payment->latestCharge->type() === 'payto') {
+                $all[] = [$payment->latestCharge->created + (int) RedirectMethods::takes('payto'), (new LastPayment($this->payments, $this->events, $this->checkout, $payment->id))->settles(...)];
+
+                continue;
+            }
             $account = $this->payments->cardOf($payment);
             if (TestBankAccounts::isKnown($account) && ! TestBankAccounts::isEndless($account)) {
                 $times = new LastPayment($this->payments, $this->events, $this->checkout, $payment->id);

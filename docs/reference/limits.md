@@ -18,8 +18,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
 - `payment_method_options[card][moto]` for payments by phone or post, and a card saved with `usage=single_use`. Stripe refuses both unless it has allowed them for your account.
-- `mandate_options` for cards from India, whose rules depend on the bank.
-- Saving `crypto` and `payto` with `usage=on_session`, and a later payment above the limit of a PayTo mandate at a renewal. Stripe does not document either.
+- An active mandate for a [card from India](/guide/saved-cards#cards-from-india), which lets your application charge the card without the customer. Stripe's test card for India only gets a mandate that stays `pending`, so nothing shows what an active one does.
+- Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
 
@@ -27,12 +27,12 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 
 - Checkout converting a price to a currency that it has no `currency_options` for, as Adaptive Pricing does. The rates are Stripe's own.
 - Pages and files, such as Checkout, the customer portal, hosted invoices and PDFs, in a PHP test. Their addresses open on the [local server](/guide/local-server#pages-in-a-browser) only, and look different from Stripe's.
-- The pages in other languages keep what stripe-fake says about itself in English, such as the line at the top and the choice of what Stripe finds. The rest speaks [the languages of Stripe](/guide/local-server#languages).
+- What only you can change, such as a setting of the portal that is missing, stays in English on the pages in [other languages](/guide/local-server#languages). So do errors of the API, as at Stripe.
 - A subscription in Checkout by a bank account that waits for microdeposits. Stripe does not say how the subscription begins. A payment and a saved account work.
 - With the [stand-in for Stripe.js](/guide/card-forms#what-is-missing): some elements and methods, which are listed there. The script stops with an `IntegrationError` that names what is missing.
 - On the onboarding page of the local server: numbers that Stripe has no name for below `/v2`, such as the one of a person in Australia. The page takes them, and an account made with `/v2/core/accounts` does not show them.
 - The full Stripe Dashboard. A dashboard link opens the smaller one that Express accounts have, and its parts are there as [embedded components](/guide/card-forms#connect-components).
-- On the PDFs of the local server: letters of alphabets that are used less often, such as Bengali and Tamil. They become question marks. Arabic, Hebrew, Hindi, Thai, Greek, Cyrillic, Armenian and Georgian work, and the reader's own fonts show Chinese, Japanese and Korean.
+- On the PDFs of the local server: letters of a few alphabets, such as Cherokee, Syriac and traditional Mongolian. They become question marks. The others are in [the list of alphabets](/guide/local-server#alphabets).
 - What is in a file in a PHP test, and in one that Stripe makes. The local server keeps what your application uploads.
 
 ### Subscriptions and invoices
@@ -97,7 +97,8 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - payments that stay `processing`, except direct debits
 - what the pages of the local server do, beyond the methods of the fake that they use: Connect onboarding, the dashboard of a connected account, and in the customer portal everything but cancelling and changing a plan
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
-- `alma`, `boleto`, `grabpay`, `konbini`, `mobilepay`, `paynow`, `paypay`, `payto`, `promptpay`, `sequra` and `swish`, and direct debits in Australia and New Zealand
+- `boleto`, `promptpay`, `sequra` and `swish`, direct debits in New Zealand and bank transfers in Mexican pesos, because Stripe refused them in every account used for the comparison
+- refunds of payments by `konbini` and of bank transfers in yen, because Stripe asks the customer by email and does not send such emails from a sandbox
 - refunds that fail later, for other payments than by card
 - connected accounts made with `/v1/accounts`, and the fees and transfers of subscriptions, invoices, Checkout and quotes. Those of payments, and accounts below `/v2`, were compared
 - reviews, which no test card opens

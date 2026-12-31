@@ -45,7 +45,7 @@ final readonly class CheckoutScreen
         Words::speak($locale === 'pt' ? 'pt-BR' : $locale); // Checkout shows Brazilian Portuguese for both.
         $isInFrame = str_starts_with($session->text('ui_mode') ?? '', 'embedded');
         if (! $isInFrame && ! str_starts_with($session->text('ui_mode') ?? '', 'hosted')) {
-            return Html::say('This session has no page', 'Its ui_mode is '.$session->text('ui_mode').', so your own page shows it, with the elements of Stripe.js.', status: 404);
+            return Html::say('This session has no page', Words::in('Its ui_mode is {mode}, so your own page shows it, with the elements of Stripe.js.', ['mode' => $session->text('ui_mode') ?? '']), status: 404);
         }
         $answer = $this->open($session, $method, $form);
 
@@ -287,7 +287,7 @@ final readonly class CheckoutScreen
                 default => false,
             };
             if ($answer !== '' && ($isWrong || mb_strlen($answer) < $least || ($most > 0 && mb_strlen($answer) > $most))) {
-                throw new Refused('The answer to "'.Html::text($field, 'label.custom').'" does not fit.');
+                throw new Refused(Words::in('The answer to “{name}” does not fit.', ['name' => Html::text($field, 'label.custom')]));
             }
         }
     }
@@ -523,7 +523,7 @@ final readonly class CheckoutScreen
     {
         $ways = $this->checkout->waysToPay($session->id);
         if ($ways === []) {
-            return '<p class="problem">stripe-fake can complete this page with none of the payment methods that the session names.</p>';
+            return '<p class="problem">'.Html::in('stripe-fake can complete this page with none of the payment methods that the session names.').'</p>';
         }
         $saved = $this->checkout->savedCards($session->id);
         $all = [...array_map(fn (PaymentMethod $card): string => $card->id, $saved), ...$ways];
@@ -537,9 +537,9 @@ final readonly class CheckoutScreen
         }
         $accounts = '';
         foreach ($ways as $way) {
-            $written .= '<label class="choice"><input type="radio" name="way" value="'.$way.'"'.($way === $chosen ? ' checked' : '').'><span>'.Html::e(CardForm::nameOf($way)).(PaymentTypes::isDebit($way) ? ' <span class="soft">(a test account, whose money comes later)</span>' : '').'</span></label>';
+            $written .= '<label class="choice"><input type="radio" name="way" value="'.$way.'"'.($way === $chosen ? ' checked' : '').'><span>'.Html::e(CardForm::nameOf($way)).(PaymentTypes::isDebit($way) ? ' <span class="soft">('.Html::in('Its money comes later').')</span>' : '').'</span></label>';
             if (PaymentTypes::isDebit($way)) {
-                $accounts .= Html::select('Test account for '.CardForm::nameOf($way), "account[{$way}]", self::accounts($session, $way), Html::text($form, "account.{$way}") ?: TestBankAccounts::SUCCESS[$way]);
+                $accounts .= Html::select(Words::in('Test account for {name}', ['name' => CardForm::nameOf($way)]), "account[{$way}]", self::accounts($session, $way), Html::text($form, "account.{$way}") ?: TestBankAccounts::SUCCESS[$way]);
             }
         }
 
@@ -549,7 +549,7 @@ final readonly class CheckoutScreen
     /** @return array<string, string> The test accounts to choose from. Stripe does not say how a subscription begins while it waits for microdeposits. */
     private static function accounts(Record $session, string $way): array
     {
-        return TestBankAccounts::choices($way) + ($way === PaymentTypes::BANK_ACCOUNT && $session->text('mode') !== 'subscription' ? ['pm_usBankAccount_failMicrodeposits' => 'Waits until the customer verifies it with microdeposits'] : []);
+        return Words::each(TestBankAccounts::choices($way) + ($way === PaymentTypes::BANK_ACCOUNT && $session->text('mode') !== 'subscription' ? ['pm_usBankAccount_failMicrodeposits' => 'Waits until the customer verifies it with microdeposits'] : []));
     }
 
     private function shipping(Record $session): string

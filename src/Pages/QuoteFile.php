@@ -27,8 +27,9 @@ final readonly class QuoteFile
         $shown = $this->quote->toArray(ApiVersion::newest());
         $currency = Html::text($shown, 'currency');
         $number = Html::text($shown, 'number');
-        $pdf = (new Pdf)->row(trim('Quote '.$number), size: 20, isBold: true)->row('Made by stripe-fake for a test. This is no real quote.', size: 9)->space()
-            ->row(Words::in('Status').': '.Html::text($shown, 'status'))->row('Valid until: '.Html::date(Html::number($shown, 'expires_at')))->space();
+        $status = Html::text($shown, 'status');
+        $pdf = (new Pdf)->row(trim(Words::in('Quote {number}', ['number' => $number])), size: 20, isBold: true)->row(Words::in('Made by stripe-fake for a test. This is no real quote.'), size: 9)->space()
+            ->row(Words::in('Status').': '.Words::in($status === 'canceled' ? 'Cancelled' : ucfirst($status)))->row(Words::in('Valid until').': '.Html::date(Html::number($shown, 'expires_at')))->space();
         foreach (['header', 'description'] as $name) {
             if (Html::text($shown, $name) !== '') {
                 $pdf->row(Html::text($shown, $name))->space();

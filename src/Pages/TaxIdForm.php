@@ -62,7 +62,7 @@ final class TaxIdForm
         try {
             TaxIds::ensureValid($type, $value, 'value');
         } catch (StripeError) {
-            throw new Refused('This is no valid tax ID of the kind '.self::nameOf($type).'.');
+            throw new Refused(Words::in('This is no valid tax ID of the kind {kind}.', ['kind' => self::nameOf($type)]));
         }
 
         return ['type' => $type, 'value' => $value];

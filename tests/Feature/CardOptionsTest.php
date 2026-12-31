@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\PaymentIntent;
@@ -154,7 +155,7 @@ it('saves the card of a Checkout Session for later', function (array $extra, str
 
     $done = stripe()->checkout->sessions->retrieve($session->id, ['expand' => ['payment_intent.payment_method', 'setup_intent.payment_method']]);
     $card = ($done->payment_intent ?? $done->setup_intent)->payment_method;
-    expect($card->allow_redisplay)->toBe($redisplay)
+    expect($card->allow_redisplay ?? null)->toBe(Version::isBefore('2024-04-10') ? null : $redisplay)
         ->and($card->customer)->toBe($isSaved ? $this->customer : null);
 })->with([
     'not at all' => [['mode' => 'payment'], 'limited', false],
@@ -188,3 +189,67 @@ it('refuses options for a card that Checkout does not take', function (string $m
     ['subscription', ['request_three_d_secure' => 'always'], 'payment_method_options[card][request_three_d_secure]'],
     ['setup', ['setup_credential_usage' => 'recurring'], 'payment_method_options[card][setup_credential_usage]'],
 ]);
+
+// https://docs.stripe.com/india-recurring-payments
+it('refuses to charge a card from India without the customer', function (string $kind): void {
+    $card = savedCard($this->customer, 'pm_card_in');
+
+    $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card, ['customer' => $this->customer, 'off_session' => $kind])));
+
+    expect($error)->toBeInstanceOf(InvalidRequestException::class)
+        ->and($error->getError()->payment_intent->status)->toBe('requires_confirmation');
+})->with(['true', 'recurring']);
+
+it('declines a card from India that is charged once without the customer', function (): void {
+    $card = savedCard($this->customer, 'pm_card_in');
+
+    $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed($card, ['customer' => $this->customer, 'off_session' => 'one_off'])));
+
+    expect($error)->toBeInstanceOf(CardException::class)
+        ->and($error->getDeclineCode())->toBe('authentication_required');
+});
+
+it('takes a mandate for a card from India once', function (): void {
+    $agrees = fn (string $reference): array => ['mandate_options' => [
+        'amount' => 5000, 'amount_type' => 'maximum', 'interval' => 'month', 'interval_count' => 1, 'reference' => $reference, 'start_date' => time(), 'supported_types' => ['india'],
+    ]];
+    $payment = payWith($this->customer, 'pm_card_in', $agrees('tea'), ['setup_future_usage' => 'off_session', 'return_url' => 'https://example.com']);
+    $this->fake->browser($payment->id)->completesAuthentication();
+    $paid = stripe()->paymentIntents->retrieve($payment->id, ['expand' => ['latest_charge']]);
+    $mandate = $paid->latest_charge->payment_method_details->card->mandate;
+
+    expect(stripe()->mandates->retrieve($mandate)->status)->toBe('pending')
+        ->and(thrownBy(fn () => stripe()->paymentIntents->create(confirmed($paid->payment_method, ['customer' => $this->customer, 'mandate' => $mandate, 'off_session' => true])))->getStripeCode())->toBe('payment_intent_mandate_invalid')
+        ->and(thrownBy(fn () => payWith($this->customer, 'pm_card_visa', $agrees('tea')))->getStripeCode())->toBe('resource_already_exists')
+        ->and(payWith($this->customer, 'pm_card_visa', $agrees('coffee'))->status)->toBe('succeeded');
+});
+
+it('waits for the customer at every renewal with a card from India', function (): void {
+    $card = savedCard($this->customer, 'pm_card_in');
+    $price = stripe()->prices->create(['currency' => 'inr', 'unit_amount' => 50000, 'recurring' => ['interval' => 'month'], 'product_data' => ['name' => 'Tea']])->id;
+    $subscription = stripe()->subscriptions->create(['customer' => $this->customer, 'default_payment_method' => $card, 'items' => [['price' => $price]]]);
+    $payment = fn (): PaymentIntent => stripe()->paymentIntents->all(['customer' => $this->customer, 'limit' => 1])->data[0];
+    $status = fn (): string => stripe()->subscriptions->retrieve($subscription->id)->status;
+
+    expect($subscription->status)->toBe('incomplete')
+        ->and($subscription->payment_settings->payment_method_options->card->mandate_options->toArray())->toBe(['amount' => 50000, 'amount_type' => 'maximum', 'description' => 'Tea']);
+
+    $this->fake->browser($payment()->id)->completesAuthentication();
+    expect($status())->toBe('active');
+
+    $this->fake->subscription($subscription->id)->renews();
+    expect($status())->toBe('past_due')
+        ->and($payment()->status)->toBe('requires_action');
+
+    $this->fake->browser($payment()->id)->completesAuthentication();
+    expect($status())->toBe('active');
+});
+
+it('shows on the charge how the card is used', function (): void {
+    onlySince('2026-10-28.endive');
+    $payment = payWith($this->customer, $this->card, ['stored_credential_usage' => 'unscheduled'], ['off_session' => 'true', 'expand' => ['latest_charge']]);
+    $saved = payWith($this->customer, $this->card, ['setup_credential_usage' => 'recurring'], ['setup_future_usage' => 'off_session', 'expand' => ['latest_charge']]);
+
+    expect($payment->latest_charge->payment_method_details->card->toArray())->toMatchArray(['stored_credential_usage' => 'unscheduled'])
+        ->and($saved->latest_charge->payment_method_details->card->toArray())->toMatchArray(['setup_credential_usage' => 'recurring']);
+});

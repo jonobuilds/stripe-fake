@@ -96,7 +96,7 @@ final readonly class BrowserSetup
         if ($type === PaymentTypes::CARD) {
             $setup->authentication = ThreeDSecure::details(isPassed: false);
         }
-        $this->setups->refuse($setup, RedirectMethods::isKnown($type) ? RedirectMethods::setupRefusal($type) : [
+        $this->setups->refuse($setup, ($method = $this->setups->methodOf($setup)) !== null && RedirectMethods::isKnown($type) ? RedirectMethods::setupRefusal($method) : [
             'type' => 'invalid_request_error',
             'code' => 'setup_intent_authentication_failure',
             'message' => 'The latest attempt to set up the payment method has failed because authentication failed.',

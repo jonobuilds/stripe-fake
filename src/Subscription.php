@@ -817,7 +817,7 @@ final class Subscription
             'on_behalf_of' => $this->shared->onBehalfOf,
             'pause_collection' => $this->pausedCollection,
             'payment_settings' => [
-                'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : $this->cardOptions + ['mandate_options' => null, 'network' => null]),
+                'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : $this->cardOptions + ['network' => null]),
                 'payment_method_types' => $this->paymentMethodTypes,
                 'save_default_payment_method' => $this->saveDefaultPaymentMethod,
             ],
