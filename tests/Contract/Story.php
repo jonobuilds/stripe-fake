@@ -650,6 +650,8 @@ final class Story
             // The number of the next invoice, which the fake leaves out. Stripe sends it up to half a minute later.
             $isLeftOut = $isLeftOut || ($event->type === 'customer.updated' && isset($event->data->previous_attributes) && $event->data->previous_attributes->keys() === ['next_invoice_sequence']);
             $isLeftOut = $isLeftOut || $event->type === 'invoice_payment.paid'; // Stripe sends it up to a minute later.
+            // Stripe gives the same file again when the same report was made before, and then sends nothing about it.
+            $isLeftOut = $isLeftOut || ($event->type === 'file.created' && $object->purpose === 'finance_report_run');
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }

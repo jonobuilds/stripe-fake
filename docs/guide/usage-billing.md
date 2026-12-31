@@ -44,6 +44,31 @@ From stripe-php 16, `$client->v2->billing->meterEvents` and `meterEventStream` r
 
 Stripe accepts a stream before it looks up the meters and customers, and silently drops the events that are wrong. The fake fails the test for them, so that you find out.
 
+## Billing before the period is over <Badge type="info" text="Since 0.15.0" /> {#billing-before-the-period-is-over}
+
+With `billing_thresholds`, Stripe makes an invoice before the period is over when the usage costs enough, or when there is enough of it. Stripe notices that some time later, so let time pass in your test:
+
+```php
+$subscription = $client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id]],
+    'billing_thresholds' => ['amount_gte' => 2000],
+]);
+
+$client->billing->meterEvents->create([
+    'event_name' => 'api_calls',
+    'payload' => ['stripe_customer_id' => $customer->id, 'value' => '250'],
+]); // costs £25
+
+$stripe->subscription($subscription->id)->daysPass(1); // makes the invoice
+```
+
+An item can have a `usage_gte` of its own. With `reset_billing_cycle_anchor`, the invoice also starts a new period. The API versions 2025-03-31.basil and 2025-04-30.basil have no thresholds.
+
+## Alerts <Badge type="info" text="Since 0.15.0" /> {#alerts}
+
+A `billing/alerts` alert sends `billing.alert.triggered` when a customer has used that much, once for each customer. Stripe sends it some time later, and the fake at once. As at Stripe, customers with a test clock get none.
+
 ## Billing credits
 
 Give a customer credits, and their next invoices use them up. Credits need stripe-php 16 or later:

@@ -121,7 +121,8 @@ final readonly class PlanChanges
         [$prorations, $lines] = $this->prorate($subscription, $before->ends(), $change, $version);
         $fees = self::feesNow($subscription, $change);
         if ($this->isBilledNow($subscription, $change, $prorations, $lines)) {
-            $lines = [...$this->withWaiting($subscription, [...$fees, ...$prorations], $change, startsPeriod: $lines !== []), ...$lines];
+            $new = $subscription->isClassic() && ! $change->isLater ? [...$prorations, ...$fees] : [...$fees, ...$prorations]; // The invoice shows the newest first.
+            $lines = [...$this->withWaiting($subscription, $new, $change, startsPeriod: $lines !== []), ...$lines];
 
             return $this->bill($subscription, $before, $change, $lines, [...$fees, ...$prorations], $params, $version);
         }
@@ -274,10 +275,11 @@ final readonly class PlanChanges
         $starts = ($isOlder && ($change->restarts || $hasNewInterval || ($this->areFree($old) && $this->costs($change->items) > 0))) || $change->trialEnd !== null;
         $now = $change->from ?? $subscription->now();
         $length = $subscription->length();
-        $isReplaced = function (SubscriptionItem $item) use ($starts, $change): bool {
+        // The classic billing mode also bills an item again for another threshold. Checked in Stripe test mode on 2026-12-31.
+        $isReplaced = function (SubscriptionItem $item) use ($starts, $change, $isOlder): bool {
             $new = $this->named($item->id, $change->items);
 
-            return $starts || $new === null || ! $new->costsTheSameAs($item);
+            return $starts || $new === null || ! $new->costsTheSameAs($item) || ($isOlder && $new->usageThreshold !== $item->usageThreshold);
         };
         $moved = $this->moveEnd($subscription, $oldEnds, array_column(array_filter($old, $isReplaced), 'id'), $change->proration !== 'none', $version);
         $lastEnds = $subscription->ends();
@@ -311,7 +313,7 @@ final readonly class PlanChanges
         $sums = $this->periods->discountsOf($subscription);
         foreach ($change->items as $item) {
             $previous = $this->named($item->id, $old);
-            $isNew = $previous === null || ! $previous->costsTheSameAs($item);
+            $isNew = $previous === null || $isReplaced($previous);
             if ($change->restarts && ($item->isMetered() || $isNew)) {
                 $full[] = $item;
             } elseif ($change->restarts || $isNew) { // The flexible billing mode only bills the time that the longer period adds to an item that stays.

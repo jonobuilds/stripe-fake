@@ -25,6 +25,58 @@ The customer needs a default card for the last step. An invoice below [Stripe's 
 
 Invoices of a subscription are made for you. [Subscriptions](/guide/subscriptions) shows how to renew one.
 
+## What an invoice shows <Badge type="info" text="Since 0.15.0" /> {#what-an-invoice-shows}
+
+An invoice can have a `number` of your own, `custom_fields`, a `rendering`, shipping, account tax IDs and an `issuer`. What you save in the `invoice_settings` of a customer is on each new invoice:
+
+```php
+$client->customers->update($customer->id, [
+    'invoice_prefix' => 'ACME',
+    'invoice_settings' => ['footer' => 'Thank you.', 'custom_fields' => [['name' => 'PO number', 'value' => '1234']]],
+]);
+
+$invoice = $client->invoices->create(['customer' => $customer->id]);
+
+$invoice->footer; // Thank you.
+```
+
+To correct an invoice that is final, create one with `from_invoice` and the action `revision`. The old one is voided when the new one is finalised.
+
+A preview takes lines that do not exist yet:
+
+```php
+$client->invoices->createPreview([
+    'subscription' => $subscription->id,
+    'invoice_items' => [['amount' => 500, 'currency' => 'gbp', 'description' => 'Setup']],
+]);
+```
+
+## Invoices that are late <Badge type="info" text="Since 0.15.0" /> {#invoices-that-are-late}
+
+When an invoice with `collection_method=send_invoice` is due, Stripe can tell your application. How many days before and after is a setting of your account, so your test says when it happens:
+
+```php
+$event = $stripe->invoice($invoice->id)->willBeDue();      // invoice.will_be_due
+$event = $stripe->invoice($invoice->id)->becomesOverdue(); // invoice.overdue
+```
+
+A customer can also pay too much, for example when two payments arrive at once. What is too much goes to their balance:
+
+```php
+$event = $stripe->invoice($invoice->id)->isOverpaid(500); // invoice.overpaid
+```
+
+## Credit notes
+
+A credit note takes back lines, an amount, or what sending the goods cost: <Badge type="info" text="Since 0.15.0" />
+
+```php
+$client->creditNotes->create([
+    'invoice' => $invoice->id,
+    'shipping_cost' => ['shipping_rate' => $rate->id],
+]);
+```
+
 ## Quotes
 
 A quote becomes an invoice, a subscription or a schedule when it is accepted. Finalise and accept it through stripe-php:
