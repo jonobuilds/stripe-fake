@@ -132,7 +132,7 @@ it('says no by itself', function (Closure $prepare, int $amount, array $details,
         stripe()->issuing->cards->update($card = issued(), ['status' => 'canceled', 'cancellation_reason' => 'lost']);
 
         return $card;
-    }, 100, [], 'card_canceled'],
+    }, 100, [], Version::isBefore('2024-06-20') ? 'card_inactive' : 'card_canceled'],
     'person inactive' => [fn () => issued(['cardholder' => employee(['status' => 'inactive'])]), 100, [], 'cardholder_inactive'],
     'more than the limit of a day' => [fn () => issued(), 50001, [], 'authorization_controls'],
     'category' => [fn () => issued(['spending_controls' => ['blocked_categories' => ['bakeries']]]), 100, ['merchant_data' => ['category' => 'bakeries']], 'authorization_controls'],
@@ -201,10 +201,10 @@ it('replaces a card', function () {
 
 it('disputes a purchase', function (Closure $end, string $status, array $events) {
     $purchase = helper('transactions/create_force_capture', ['card' => issued(), 'amount' => 700]);
-    $dispute = stripe()->issuing->disputes->create(['transaction' => $purchase->id, 'evidence' => ['reason' => 'no_valid_authorization']]);
-    expect($dispute)->amount->toBe(700)->status->toBe('unsubmitted')->and($dispute->evidence->reason)->toBe('no_valid_authorization');
-    expect(fn () => stripe()->issuing->disputes->submit($dispute->id))->toThrow(InvalidRequestException::class, 'the following evidence fields: explanation');
-    stripe()->issuing->disputes->update($dispute->id, ['evidence' => ['no_valid_authorization' => ['explanation' => 'Not mine.']]]);
+    $dispute = stripe()->issuing->disputes->create(['transaction' => $purchase->id, 'evidence' => ['reason' => 'not_received']]);
+    expect($dispute)->amount->toBe(700)->status->toBe('unsubmitted')->and($dispute->evidence->reason)->toBe('not_received');
+    expect(fn () => stripe()->issuing->disputes->submit($dispute->id))->toThrow(InvalidRequestException::class, 'the following evidence fields: product_type, product_description, expected_at');
+    stripe()->issuing->disputes->update($dispute->id, ['evidence' => ['not_received' => ['expected_at' => 1798761600, 'product_description' => 'A chair', 'product_type' => 'merchandise']]]);
 
     $end($this->fake->issuedDispute($dispute->id), $dispute->id);
 

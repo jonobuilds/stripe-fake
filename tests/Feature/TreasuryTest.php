@@ -369,6 +369,9 @@ it('keeps money away from an account that the platform restricted', function () 
         ->and(treasury('received_debits', ['amount' => 500, 'financial_account' => $restricted, 'network' => 'ach'])->failure_code)->toBe('account_frozen')
         ->and(moneyIn($restricted)[0])->toBe(1500);
 
+    if (Version::isBefore('2025-01-27')) { // Transfers go to banks only.
+        return;
+    }
     $payment = transferTo($restricted, $sender = vault(1000), 400);
     $payment = stripe()->treasury->outboundTransfers->retrieve($payment->id);
     expect([$payment->status, $payment->returned_details->code, moneyIn($sender)[0]])->toBe(['returned', 'account_frozen', 1000]);

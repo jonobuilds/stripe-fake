@@ -51,7 +51,7 @@ final class TreasuryStories
                 $story->tell('open again', fn () => $accounts->update($made->id, ['platform_restrictions' => ['inbound_flows' => 'unrestricted'], 'metadata' => ['a' => '']]));
                 $close = fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$made->id}/close", [], []);
                 if (Version::isBefore('2025-01-27')) { // Not documented yet, but the seller has room for three accounts only.
-                    $story->isReal() && $close();
+                    $story->remove($close);
 
                     return;
                 }
@@ -88,7 +88,7 @@ final class TreasuryStories
                 $story->tell('entries', fn () => $treasury->transactionEntries->all(['financial_account' => $seller->money]));
                 $sendsOn = fn () => $seller->stripe->request('post', "/v1/treasury/financial_accounts/{$seller->money}/close", ['forwarding_settings' => ['type' => 'financial_account', 'financial_account' => $shared]], []);
                 if (! $isClosed) {
-                    $story->isReal() && $sendsOn();
+                    $story->remove($sendsOn);
 
                     return;
                 }
