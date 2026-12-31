@@ -17,6 +17,8 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Raising the hold after a part of it was captured, and `request_incremental_authorization` or `request_overcapture` without `capture_method=manual`. Stripe does not say what happens then.
 - Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
+- `payment_method_options[card][moto]` for payments by phone or post, and a card saved with `usage=single_use`. Stripe refuses both unless it has allowed them for your account.
+- An active mandate for a [card from India](/guide/saved-cards#cards-from-india), which lets your application charge the card without the customer. Stripe's test card for India only gets a mandate that stays `pending`, so nothing shows what an active one does.
 - Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - A charge to a [card that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), with `$client->charges->create()`. Stripe says that card tokens for charges have reached the end of their life, and refused them in every account used for the comparison. No account could show what it does with an older card. A PaymentIntent, a subscription and an invoice take such a card.

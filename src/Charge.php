@@ -122,7 +122,11 @@ final class Charge
     /** Why the saved card was used without the customer. Null for every other payment. */
     private readonly ?string $credentialUsage;
 
+    /** Whether the network hears that the customer is not there. */
     private readonly bool $isOffSession;
+
+    /** How the application will use the card that it saves. */
+    private readonly mixed $setupUsage;
 
     /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
     private readonly ?array $authentication;
@@ -170,13 +174,17 @@ final class Charge
         $this->assessment = $card->type() === PaymentTypes::CARD ? $payment->assessment : null;
         $this->customer = $payment->customer;
         $this->invoice = $payment->invoice?->id;
+        $options = $payment->types->wantedFor(PaymentTypes::CARD);
+        $this->setupUsage = $payment->types->usage($card->type(), $payment->setupFutureUsage) === null ? null : $options['setup_credential_usage'] ?? null;
         $this->credentialUsage = match (true) {
+            is_string($options['stored_credential_usage'] ?? null) => $options['stored_credential_usage'],
             ! $payment->isUnattended => null,
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
         };
-        $this->isOffSession = ($payment->isOffSession && $payment->invoice === null) || $this->credentialUsage === 'recurring';
-        $this->authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? [...ThreeDSecure::details(isPassed: true), 'exemption_indicator' => null] : null;
+        $this->isOffSession = ! $payment->isInEurope && (($payment->isOffSession && $payment->invoice === null) || $this->credentialUsage === 'recurring');
+        $authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? ThreeDSecure::passed($card, $payment->types) : null;
+        $this->authentication = $authentication === null ? null : [...$authentication, 'exemption_indicator' => null];
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
@@ -585,20 +593,21 @@ final class Charge
             'incremental_authorization' => ['status' => $this->mayIncrease ? 'available' : 'unavailable'],
             'installments' => null,
             'last4' => $this->card->renewedAs ?? $last4,
-            'mandate' => null,
+            'mandate' => $this->payment->setupFutureUsage !== null && isset($this->payment->types->wantedFor(PaymentTypes::CARD)['mandate_options']) ? $this->card->mandate : null,
             'multicapture' => ['status' => $this->showsMulticapture ? 'available' : 'unavailable'],
-            'network' => $brand,
+            'network' => $this->payment->types->wantedFor(PaymentTypes::CARD)['network'] ?? TestCards::networks($this->card->testCard)[0],
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->mostCapturable(), 'status' => $this->mayTakeMore ? 'available' : 'unavailable'],
             'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => $this->authentication === null ? ThreeDSecure::indicator($brand, $this->isOffSession) : ThreeDSecure::VOUCHED,
+            'electronic_commerce_indicator' => $this->authentication['electronic_commerce_indicator'] ?? ThreeDSecure::indicator($brand, $this->isOffSession),
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,
-            // Only for invoices, and not for a payment that the application confirms itself. Checked in Stripe test mode on 2026-12-29.
+            // Only for invoices, and for a payment that the application confirms itself when it says so. Checked in Stripe test mode on 2026-12-30.
             ...($this->credentialUsage === null ? [] : ['stored_credential_usage' => $this->credentialUsage]),
+            ...($this->setupUsage === null ? [] : ['setup_credential_usage' => $this->setupUsage]),
             // Seven days in Stripe test mode, checked on 2026-12-28.
             ...($this->isHeld() ? ['capture_before' => $this->capturesBefore()] : []),
         ];

@@ -336,6 +336,9 @@ final readonly class Subscriptions implements Endpoints
      */
     private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version, array $waiting = []): ?Invoice
     {
+        if (IndianMandate::isNeededFor($this->vault->card(Payer::of($customer, $subscription)->id))) {
+            IndianMandate::complete($subscription, $this->catalogue->nameOf($subscription->items[0]->price));
+        }
         $lines = $this->periods->firstLines($subscription, $isProrated, $version);
         $first = [];
         foreach ($fees as $fee) {
@@ -742,7 +745,7 @@ final readonly class Subscriptions implements Endpoints
         if ($behaviour === 'error_if_incomplete') {
             $error = StripeError::firstPaymentFailed($payment, $card, $version);
             $payment->invoice = null;
-            $payment->description = $payment->isLegacyDebit ? null : $payment->description;
+            $payment->description = null; // Checked in Stripe test mode on 2026-12-30.
             $payment->cancel('failed_invoice');
             $this->events->payment($payment);
 
@@ -975,7 +978,13 @@ final readonly class Subscriptions implements Endpoints
             $subscription->paymentMethodTypes = $types;
         }
         $subscription->bankTransfer = PaymentTypes::transferOfInvoice($settings, $subscription->bankTransfer);
-        $type = $this->vault->card($subscription->defaultPaymentMethod)?->type();
+        $subscription->cardOptions = PaymentTypes::cardOfInvoice($settings, ['mandate_options', 'network', 'request_three_d_secure'], $subscription->cardOptions);
+        $card = $this->vault->card($subscription->defaultPaymentMethod);
+        $type = $card?->type();
+        if ($settings->has('payment_method_options') && $type === PaymentTypes::CARD) {
+            $network = $subscription->cardOptions['network'] ?? null;
+            TestCards::ensureHasNetwork($card->testCard, is_string($network) ? $network : null);
+        }
         if ($type !== null && $subscription->paymentMethodTypes !== null && ! in_array($type, $subscription->paymentMethodTypes, true)) {
             throw StripeError::refusedValue("The default payment method is of type {$type}, which payment_settings[payment_method_types] does not have.", 'default_payment_method'); // Checked in Stripe test mode on 2026-12-29.
         }

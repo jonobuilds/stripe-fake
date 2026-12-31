@@ -81,7 +81,7 @@ $stripe->browser($payment->id)->failsAuthentication();     // requires_payment_m
 ```
 
 ::: info When the customer is not there
-With `off_session` set, nobody can approve the payment. Stripe then answers with a 402 and the code `authentication_required`, so stripe-php throws a `CardException`. The fake does the same.
+With `off_session` set to `true`, `one_off` or `recurring`, nobody can approve the payment. Stripe then answers with a 402 and the code `authentication_required`, so stripe-php throws a `CardException`. The fake does the same.
 :::
 
 ## Payments in the browser

@@ -349,6 +349,12 @@ final class Accounts implements Deadlines, Endpoints
         return $account === null ? 'US' : $this->library->onAnyAccount('account', $account)?->text('country') ?? 'US';
     }
 
+    /** Great Britain and the European Economic Area. */
+    public static function isInEurope(string $country): bool
+    {
+        return in_array($country, [...self::EURO, 'CZ', 'DK', 'GB', 'HU', 'IS', 'LI', 'NO', 'PL', 'RO', 'SE'], true);
+    }
+
     /** Your own account. It leaves out what only your platform sees of a connected one. Checked in Stripe test mode on 2026-12-28. */
     private function platform(): Record
     {

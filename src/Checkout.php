@@ -134,6 +134,7 @@ final class Checkout implements Deadlines, Endpoints
         $mode = $given['mode'] ?? null;
         $lines = is_array($given['line_items'] ?? null) ? $given['line_items'] : [];
         $this->ensureFits($given, $mode, $lines);
+        $wanted = CheckoutCard::read($request, is_string($mode) ? $mode : '');
         $customer = is_string($given['customer'] ?? null) ? $given['customer'] : null;
         $known = $customer === null ? null : $this->vault->customer($customer, $request->account());
         if ($customer !== null && ($known === null || $known->isDeleted)) {
@@ -154,7 +155,7 @@ final class Checkout implements Deadlines, Endpoints
         if ($mode === 'subscription') {
             ConnectTerms::ensureOwesTax(CheckoutDates::issuer($plan), $tax);
         }
-        $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version);
+        $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version, $wanted);
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
             if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
@@ -164,6 +165,7 @@ final class Checkout implements Deadlines, Endpoints
         $setup = $mode !== 'setup' ? null : $this->inside->make('POST /v1/setup_intents', [
             ...($customer === null ? [] : ['customer' => $customer]),
             ...array_intersect_key($cart->data('setup_intent_data'), array_flip(self::PASSED_ON['setup_intent_data'])),
+            ...($wanted === [] ? [] : ['payment_method_options' => [PaymentTypes::CARD => $wanted]]),
         ], $request->account(), $version);
         if ($setup !== null) {
             $this->setups->showNoMethods($setup); // Checkout shows them itself.
@@ -401,6 +403,7 @@ final class Checkout implements Deadlines, Endpoints
             'metadata' => $given['metadata'] ?? [],
             ...(isset($given['name_collection']) ? ['name_collection' => PageSettings::names($given['name_collection'])] : []),
             'payment_method_collection' => $given['payment_method_collection'] ?? ($mode === 'payment' ? 'if_required' : 'always'),
+            'payment_method_options' => CheckoutCard::shown($given),
             'payment_method_types' => $given['payment_method_types'] ?? ['card'],
             'payment_status' => $mode === 'setup' ? 'no_payment_required' : 'unpaid',
             'phone_number_collection' => $given['phone_number_collection'] ?? ['enabled' => false],
@@ -828,7 +831,13 @@ final class Checkout implements Deadlines, Endpoints
      */
     public function decline(string $id, string $declineCode, array $details = []): void
     {
-        $this->attempt($id, 'pm_card_visa', $details, fn (PaymentIntent $payment) => $this->payments->decline($payment, $declineCode));
+        $this->attempt($id, 'pm_card_visa', $details, function (PaymentIntent $payment) use ($declineCode): void {
+            $card = $this->vault->card($payment->paymentMethod);
+            if ($card !== null && $payment->types->wantAuthentication($card)) { // Its bank acknowledges that first. Checked in Stripe test mode on 2026-12-30.
+                $this->payments->askOnPage($payment, $card);
+            }
+            $this->payments->decline($payment, $declineCode);
+        });
     }
 
     /**
@@ -911,6 +920,12 @@ final class Checkout implements Deadlines, Endpoints
         return $session->text('mode') !== 'setup' && ($basket->total() > 0 || ($basket->custom() !== null && $basket->subtotal() === 0)); // Still to be chosen.
     }
 
+    /** Whether the bank asks the customer who they are because the session wants it. Another card passes without a question. Checked in Stripe test mode on 2026-12-30. */
+    public function wantsAnswer(string $id, string $testCard): bool
+    {
+        return in_array($this->carts[$id]->card['request_three_d_secure'] ?? null, ['any', 'challenge'], true) && TestCards::isEnrolled($testCard);
+    }
+
     /** @return list<string> The types of payment method that the page offers and the fake can complete it with. When the session names none, only the most common. */
     public function waysToPay(string $id): array
     {
@@ -973,6 +988,7 @@ final class Checkout implements Deadlines, Endpoints
             [$card->expiryMonth, $card->expiryYear] = $typed;
         }
         $card->billingDetails = RedirectMethods::details($card->type(), $billing);
+        $card->allowRedisplay = $session->text('mode') === 'setup' ? 'always' : 'limited'; // Checked in Stripe test mode on 2026-12-30.
         $card->bank = $card->type() === 'fpx' ? 'maybank2u' : null;
 
         return $card;
@@ -1084,6 +1100,7 @@ final class Checkout implements Deadlines, Endpoints
             'currency' => $cart->basket->currency(),
             ...($customer === null ? [] : ['customer' => $customer]),
             ...$data,
+            ...($cart->card === [] ? [] : ['payment_method_options' => [PaymentTypes::CARD => $cart->card]]),
             ...($cart->sentTo === null ? [] : ['shipping' => $cart->sentTo]),
             ...($isPlan ? ['capture_method' => 'automatic', 'description' => 'Subscription creation', 'setup_future_usage' => 'off_session'] : []), // Checked in Stripe test mode on 2026-12-29.
         ], $session->account, $cart->version);
@@ -1222,6 +1239,7 @@ final class Checkout implements Deadlines, Endpoints
         $subscription->defaultPaymentMethod = $card?->id;
         $subscription->shared = $this->sharedRevenue($data, $session->account);
         $subscription->keepsCard = true;
+        $subscription->cardOptions = $cart->card === [] ? null : $cart->card;
         $subscription->taxRates = $cart->basket->rates;
         $subscription->automaticTax = $cart->basket->automaticTax;
         $subscription->discounts = $this->discountsOf($cart, $customer);
@@ -1258,7 +1276,8 @@ final class Checkout implements Deadlines, Endpoints
 
             return [];
         }
-        $asks = $card !== null && TestCards::onPage($card->testCard, false)->outcome === Outcome::RequiresAction;
+        $isWanted = in_array($cart->card['request_three_d_secure'] ?? null, ['any', 'challenge'], true) && $card !== null && TestCards::is3ds($card->testCard);
+        $asks = $isWanted || ($card !== null && TestCards::onPage($card->testCard, false)->outcome === Outcome::RequiresAction);
         $this->trySetup($session, $cart, $card, new PlannedOutcome($asks ? Outcome::RequiresAction : Outcome::Succeeds));
         if ($asks) {
             (new BrowserSetup($this->setups, $session->text('setup_intent') ?? ''))->completesAuthentication();

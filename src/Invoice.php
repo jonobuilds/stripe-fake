@@ -173,6 +173,9 @@ final class Invoice
     /** @var array{type: string, account?: string} Who sends it. */
     public array $issuer;
 
+    /** @var array<string, mixed>|null How a card is used for it. */
+    public ?array $cardOptions = null;
+
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
     public bool $missedMandate = false;
 
@@ -200,6 +203,7 @@ final class Invoice
         $this->subscriptionMetadata = $subscription->metadata ?? [];
         $this->paymentMethodTypes = $subscription?->paymentMethodTypes;
         $this->bankTransfer = $subscription?->bankTransfer;
+        $this->cardOptions = $subscription?->cardOptions;
         $this->isEarliest = $subscription !== null && $subscription->latestInvoice === null;
         $this->taxRates = $subscription->taxRates ?? [];
         $this->automaticTax = $subscription?->automaticTax;
@@ -877,7 +881,7 @@ final class Invoice
             'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
             'number' => $this->number,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer), 'payment_method_types' => $this->paymentMethodTypes],
+            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : array_diff_key($this->cardOptions, ['mandate_options' => 1, 'network' => 1])), 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => $this->creditedAfter,
