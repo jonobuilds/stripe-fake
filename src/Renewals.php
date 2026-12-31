@@ -16,19 +16,22 @@ use LogicException;
  *
  * @link https://docs.stripe.com/billing/subscriptions/overview
  */
-final readonly class Renewals
+final class Renewals
 {
+    /** The subscription whose card is declined for now, whatever the card is. */
+    public ?string $declining = null;
+
     public function __construct(
-        private Vault $vault,
-        private Periods $periods,
-        private Billing $billing,
-        private PaymentIntents $payments,
-        private SetupIntents $setups,
-        private Events $events,
-        private Discounts $discounts,
-        private Catalogue $catalogue,
-        public EarlyInvoices $early,
-        public Waiting $waiting = new Waiting,
+        private readonly Vault $vault,
+        private readonly Periods $periods,
+        private readonly Billing $billing,
+        private readonly PaymentIntents $payments,
+        private readonly SetupIntents $setups,
+        private readonly Events $events,
+        private readonly Discounts $discounts,
+        private readonly Catalogue $catalogue,
+        public readonly EarlyInvoices $early,
+        public readonly Waiting $waiting = new Waiting,
     ) {}
 
     /** The card that Stripe charges: that of the subscription, or else the default card of the customer. */
@@ -474,6 +477,9 @@ final readonly class Renewals
         // A bank account that does not take the currency counts as an attempt, which leaves no charge and no error. Checked in Stripe test mode on 2026-12-30.
         if ($card === null || $invoice->payment === null || ! PaymentTypes::isTaken($card->type(), $invoice->currency) || $invoice->payment->refusedForGood === $card->id) {
             return false;
+        }
+        if ($this->declining === $this->subscription($invoice)->id) {
+            $chosen ??= new PlannedOutcome(Outcome::Declines, 'insufficient_funds');
         }
         $hasReachedBank = $this->payments->collect($invoice->payment, $card, $chosen);
         if ($invoice->payment->status === 'succeeded') {

@@ -140,6 +140,10 @@ $stripe->subscription($subscription->id)->ends(); // canceled
 
 What was used, and prorations that waited, are billed on a last invoice.
 
+### Who still has access <Badge type="info" text="Since 0.16.0" /> {#who-still-has-access}
+
+To test in one call that your application lets the right customers in through all of this, use [`checkAccess`](/guide/access).
+
 ### The dates of events
 
 The webhook events of these methods carry the day on which they happen, like the invoices they are about. After `renews()`, `created` of `invoice.paid` is a month later than today. Events about customers with a [test clock](#test-clocks) carry the real time, as at Stripe.

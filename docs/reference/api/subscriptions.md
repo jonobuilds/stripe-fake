@@ -257,6 +257,97 @@ public function ends(): WebhookEvent
 
 **Returns** the event `customer.subscription.deleted`.
 
+## Access
+
+[Who still has access](/guide/access) shows how to use these.
+
+### checkAccess() <Badge type="info" text="Since 0.16.0" /> {#check-access}
+
+The `checkAccess` method takes customers through trials, failed renewals, cancellations, refunds and disputes. It fails the test when your application lets in somebody who should be out, or the other way round:
+
+```php
+$stripe->checkAccess(
+    subscribe: fn () => $shop->subscribe('pm_card_visa'),
+    hasAccess: fn (string $customer) => $shop->letsIn($customer),
+    deliver: fn () => $stripe->deliverWebhooks($shop->handleWebhook(...)),
+    pastDue: false,
+);
+```
+
+```php [Signature]
+public function checkAccess(Closure $subscribe, Closure $hasAccess, ?Closure $deliver = null, ?Closure $travel = null, ?bool $pastDue = null, ?bool $refunded = null, ?bool $disputed = null, ?array $stories = null): array
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$subscribe` | Has a new customer subscribe in your application, and returns the ID of the subscription. |
+| `$hasAccess` | Gets the IDs of the customer and the subscription. Returns whether your application lets them in. |
+| `$deliver` | Sends your application its webhooks, after each step. |
+| `$travel` | Gets a `DateTimeInterface`, and moves the clock of your application there. |
+| `$pastDue` | Whether a customer keeps access while Stripe retries a failed payment. Not checked when null. |
+| `$refunded` | Whether they keep it after a full refund, until the next renewal. Not checked when null. |
+| `$disputed` | Whether they keep it during a dispute and after one that you lost, until the next renewal. Not checked when null. |
+| `$stories` | Only [these stories](/guide/access#the-stories), such as `['failed_renewal']`. All that fit the subscription when null. |
+
+**Returns** a list with an [`AccessStep`](#access-step) for each step. A closure that returns something else, or a subscription that the check cannot use, **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+### accessStory() <Badge type="info" text="Since 0.16.0" /> {#access-story}
+
+The `accessStory` method tells one of those stories a step at a time, for a test that asks the application itself. Call it again with the same arguments to go on with the same story:
+
+```php
+while ($stripe->accessStory($subscription->id, 'refund')->goesOn()) {
+    $step = $stripe->accessStory($subscription->id, 'refund')->expects();
+}
+```
+
+```php [Signature]
+public function accessStory(string $subscription, string $story): AccessStory
+```
+
+`$story` is one of `trial`, `cancelled_trial`, `unpaid_trial`, `renewal`, `failed_renewal`, `cancellation`, `refund` and `dispute`. The subscription has to be new. Its name is in the property `$name` of what this returns.
+
+### accessStory()->goesOn() <Badge type="info" text="Since 0.16.0" /> {#access-story-goes-on}
+
+The `goesOn` method makes the next step happen. The first one is that the customer has subscribed:
+
+```php
+$stripe->accessStory($subscription->id, 'refund')->goesOn();
+```
+
+```php [Signature]
+public function goesOn(): bool
+```
+
+**Returns** false when the story is over.
+
+### accessStory()->expects() <Badge type="info" text="Since 0.16.0" /> {#access-story-expects}
+
+The `expects` method says who should have access now. Call it once your application has had its webhooks, because it may do something at Stripe when it gets them:
+
+```php
+$step = $stripe->accessStory($subscription->id, 'refund')->expects();
+```
+
+```php [Signature]
+public function expects(): AccessStep
+```
+
+Before the first step and after the last, it **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception).
+
+### AccessStep {#access-step}
+
+One moment in a story. Read-only.
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `$story` | `string` | Such as `failed_renewal`. |
+| `$happened` | `string` | What has just happened, such as `the last retry fails`. The words can change in any release. |
+| `$status` | `string` | The status of the subscription. |
+| `$access` | `?bool` | Whether the customer should have access. Null when you have not decided it. |
+| `$choice` | `?string` | What you decide then: `pastDue`, `refunded` or `disputed`. Null when Stripe says it. |
+| `$hasAccess` | `?bool` | What your application said. Null with `accessStory`, which does not ask it. |
+
 ## Schedules
 
 ### subscriptionSchedule() <Badge type="info" text="Since 0.5.0" /> {#subscription-schedule}

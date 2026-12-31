@@ -27,6 +27,8 @@ Name the events that your endpoint listens to if it does not get all of them:
 $stripe->deliverWebhooks($deliver, types: ['invoice.paid', 'customer.subscription.deleted']);
 ```
 
+To find out whether your application still lets the right customers in after all of these, use [`checkAccess`](/guide/access). <Badge type="info" text="Since 0.16.0" />
+
 ## Sending an event to your application
 
 Find the last event of a type with `lastEvent`, and sign it with the secret that your application checks:
@@ -79,6 +81,51 @@ $stripe->webhooksHaveVersion('2025-03-31.basil');
 ```
 
 Old endpoints keep the version that they were made with, so this goes back to 2017-04-06. A webhook endpoint that your code creates with an `api_version` gets its events in that version too.
+
+## Upgrading the version of your endpoint <Badge type="info" text="Since 0.16.0" /> {#upgrading-the-version-of-your-endpoint}
+
+A newer API version can move or remove fields that your webhook handler reads. Your handler then reads null, which can go unnoticed for weeks. Call `webhookUpgrade` at the start of a test to see what your webhooks would lose:
+
+```php
+$stripe->webhooksHaveVersion('2025-02-24.acacia'); // the version of your endpoint now
+$upgrade = $stripe->webhookUpgrade('2025-03-31.basil');
+
+// Your application sells a subscription...
+
+echo $upgrade->report();
+```
+
+The report has every field that is gone, what it was, and where the same value is now. This is a part of it:
+
+```text
+Your webhooks in 2025-03-31.basil, compared with 2025-02-24.acacia
+14 events of 14 types compared.
+
+Lost in customer.subscription.created
+  data.object.current_period_end (since 2025-03-31.basil)
+    was 1801404517
+    now in data.object.items.data[].current_period_end
+```
+
+It also lists fields that say something else, and events that Stripe no longer sends. Fields that were empty in your test come last. At the end are links to Stripe's changelog.
+
+If your endpoint does not listen to every event, name the types that it gets:
+
+```php
+$upgrade = $stripe->webhookUpgrade('2025-03-31.basil', ['invoice.paid', 'customer.subscription.updated']);
+```
+
+The report covers the events of that test only, and does not know which fields your application reads. So use it to find what to change, and then run your tests with the new version:
+
+```php
+$stripe->webhooksHaveVersion('2025-03-31.basil');
+```
+
+To check it in a test, use [`lostFields`](/reference/api/events#lost-fields) instead of the text. Before you upgrade the real endpoint, follow [Stripe's steps](https://docs.stripe.com/webhooks/versioning).
+
+::: tip Other languages
+The [local server](/guide/local-server#what-your-webhooks-lose-in-a-newer-version) makes the same report.
+:::
 
 ## Repeated events and other orders <Badge type="info" text="Since 0.16.0" /> {#repeated-events-and-other-orders}
 

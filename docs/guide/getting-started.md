@@ -56,6 +56,8 @@ Every test follows the same three steps: install the fake, run your code, then c
 
 `StripeFake::install()` replaces the network until the test ends. After that, everything is reset for you.
 
+`pm_card_visa` is Stripe's name for its test card 4242 4242 4242 4242, which always pays. [Test cards](/guide/test-cards) lists every card, with its number and what it does.
+
 The `toHaveCaptured` expectation passes when exactly this much money was taken. Amounts are in the smallest unit of the currency, as they are at Stripe, so `10000` is £100.00. You will find the other expectations in [Expectations](/reference/expectations).
 
 ## Making a payment fail
@@ -99,5 +101,6 @@ Two variables appear in almost every example:
 ## Next steps
 
 - [How it works](/guide/how-it-works) explains what the fake remembers, and when it fails a test for you.
+- [Test cards](/guide/test-cards) has a card for every outcome, from a payment that succeeds to a dispute.
 - [Payments](/guide/payments) covers declines, bank authentication and payments that take days.
 - [Real-world examples](/examples/) has whole features with their tests, ready to adapt.

@@ -70,6 +70,7 @@ The answer has what the last method returned, as `result`:
 | `[["subscription", "sub_123"], ["renews"]]` | Begins the next period, and charges for it. |
 | `[["timePasses", "32 days"]]` | Lets a month go by, with everything that is due in it. |
 | `[["checkout", "cs_123"], ["completes"]]` | Pays on the page of a Checkout session. |
+| `[["accessStory", "sub_123", "refund"], ["goesOn"]]` | Takes a customer a step further, to test [who still has access](/guide/access#other-languages). |
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
 
@@ -124,6 +125,23 @@ Stripe sends a webhook again when your application does not answer with a 2xx st
 ```bash
 curl -X POST http://127.0.0.1:12111/_fake/webhooks/retry -u sk_test_anything:
 ```
+
+### What your webhooks lose in a newer version
+
+A newer API version can move or remove fields that your webhook handler reads. Name that version before your application does anything:
+
+```bash
+curl http://127.0.0.1:12111/_fake -u sk_test_anything: -d '[["webhookUpgrade", "2025-03-31.basil"]]'
+```
+
+Let your application do its work, and ask for the report. This prints it with [jq](https://jqlang.org):
+
+```bash
+curl -s http://127.0.0.1:12111/_fake -u sk_test_anything: \
+    -d '[["webhookUpgrade", "2025-03-31.basil"], ["report"]]' | jq -r .result
+```
+
+It compares with the version that your application sends in `Stripe-Version`, or with that of [`webhooksHaveVersion`](/reference/api/events#webhooks-have-version). Without `["report"]`, the answer has the same as JSON, in `lostFields`, `changedFields` and `lostEvents`. [Upgrading the version of your endpoint](/guide/webhooks#upgrading-the-version-of-your-endpoint) shows what the report looks like.
 
 ### Registering an endpoint as in Stripe
 
@@ -212,7 +230,7 @@ curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
     -d "line_items[0][price_data][product_data][name]=Tea"
 ```
 
-The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
+The pages take Stripe's [test cards](/guide/test-cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
 
 ### What customers can do there <Badge type="info" text="Since 0.14.0" /> {#what-customers-can-do-there}
 
