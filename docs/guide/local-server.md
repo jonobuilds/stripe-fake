@@ -27,6 +27,8 @@ npx stripe-fake
 Windows needs an x64 processor and version 0.3.0 or later of the npm package. A Mac needs macOS 13 or later, and one with an Intel processor needs version 0.4.0 or later of the npm package.
 :::
 
+What says 0.15.0 in this documentation needs version 0.6.0 or later of the npm package.
+
 It also comes with the Composer package, which needs PHP 8.3 or later:
 
 ```bash
