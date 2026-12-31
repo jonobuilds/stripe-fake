@@ -80,6 +80,9 @@ final class OpenApi
         if ($schema === 'financial_connections.session' && Version::isBefore('2023-10-16')) { // Stripe takes and shows transactions here too. Checked in Stripe test mode on 2026-12-29.
             $object['prefetch'] = array_values(array_diff($object['prefetch'] ?? [], ['transactions']));
         }
+        if (($object['payment_method_options']['card']['request_three_d_secure'] ?? null) === 'challenge' && Version::isBefore('2023-10-16')) { // Stripe takes and shows it here too. Checked in Stripe test mode on 2026-12-30.
+            $object['payment_method_options']['card']['request_three_d_secure'] = 'any';
+        }
         if ($schema === 'deleted_terminal.reader' && Version::isBefore('2026-02-25.clover')) { // Older versions show these too. Checked in Stripe test mode on 2026-12-29.
             unset($object['device_type'], $object['serial_number']);
         }
@@ -119,7 +122,6 @@ final class OpenApi
         $unlisted = ['chaps', ...($isFirst ? ['ach', 'domestic_wire_us', 'swift'] : [])];
         foreach ($values as $name => $value) {
             $values[$name] = match (true) {
-                $name === 'request_three_d_secure' && $isFirst && $value === 'challenge' => 'any', // Stripe takes and shows it here too. Checked in Stripe test mode on 2026-12-30.
                 ! is_array($value) => $value,
                 $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, $unlisted)),
                 $name === 'financial_addresses' && $isFirst => self::withoutUnlistedTransfers(array_values(array_filter($value, fn (mixed $address): bool => ! in_array($address['type'] ?? null, ['aba', 'swift'], true)))),

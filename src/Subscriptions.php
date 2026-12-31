@@ -335,7 +335,7 @@ final readonly class Subscriptions implements Endpoints
      */
     private function firstInvoice(Subscription $subscription, Customer $customer, array $fees, bool $isProrated, ApiVersion $version, array $waiting = []): ?Invoice
     {
-        if (IndianMandate::isNeededFor($this->vault->card($subscription->defaultPaymentMethod ?? $customer->defaultPaymentMethod))) {
+        if (IndianMandate::isNeededFor($this->vault->card(Payer::of($customer, $subscription)->id))) {
             IndianMandate::complete($subscription, $this->catalogue->nameOf($subscription->items[0]->price));
         }
         $lines = $this->periods->firstLines($subscription, $isProrated, $version);
