@@ -314,7 +314,11 @@ final readonly class SellerMoney
     private function issue(Seller $seller, array $form): array
     {
         $this->needs($form, ['cardholder', 'currency']);
-        $card = $seller->ask('POST '.self::CARDS, ['cardholder' => Html::text($form, 'cardholder'), 'currency' => strtolower(Html::text($form, 'currency')), 'type' => 'virtual', 'status' => 'active']);
+        $from = [];
+        foreach ($seller->all('GET /v1/treasury/financial_accounts') as $account) {
+            $from = $from === [] && Html::text($account, 'status') === 'open' && in_array('card_issuing', Tree::map($account, 'active_features'), true) ? ['financial_account' => Html::text($account, 'id')] : $from;
+        }
+        $card = $seller->ask('POST '.self::CARDS, $from + ['cardholder' => Html::text($form, 'cardholder'), 'currency' => strtolower(Html::text($form, 'currency')), 'type' => 'virtual', 'status' => 'active']);
 
         return [Words::in('{card} is ready.', ['card' => self::name($card)]), ''];
     }

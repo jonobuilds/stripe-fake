@@ -11,7 +11,7 @@ use Stripe\StripeObject;
 
 /*
  * Cards that an application issues: https://docs.stripe.com/issuing
- * All of it follows the documentation, because Stripe test mode only has it for accounts with Issuing.
+ * What cards that spend a financial account do was compared with a sandbox in the US: see tests/Contract/IssuedCardStories.php.
  */
 
 beforeEach(function () {
@@ -132,23 +132,23 @@ it('says no by itself', function (Closure $prepare, int $amount, array $details,
         stripe()->issuing->cards->update($card = issued(), ['status' => 'canceled', 'cancellation_reason' => 'lost']);
 
         return $card;
-    }, 100, [], 'card_canceled'],
+    }, 100, [], Version::isBefore('2024-06-20') ? 'card_inactive' : 'card_canceled'],
     'person inactive' => [fn () => issued(['cardholder' => employee(['status' => 'inactive'])]), 100, [], 'cardholder_inactive'],
-    'more than the limit of a day' => [fn () => issued(), 50001, [], 'spending_controls'],
-    'category' => [fn () => issued(['spending_controls' => ['blocked_categories' => ['bakeries']]]), 100, ['merchant_data' => ['category' => 'bakeries']], 'spending_controls'],
-    'other category' => [fn () => issued(['spending_controls' => ['allowed_categories' => ['bakeries']]]), 100, [], 'spending_controls'],
-    'too much at once' => [fn () => issued(['spending_controls' => ['spending_limits' => [['amount' => 1000, 'interval' => 'per_authorization']]]]), 1001, [], 'spending_controls'],
+    'more than the limit of a day' => [fn () => issued(), 50001, [], 'authorization_controls'],
+    'category' => [fn () => issued(['spending_controls' => ['blocked_categories' => ['bakeries']]]), 100, ['merchant_data' => ['category' => 'bakeries']], 'authorization_controls'],
+    'other category' => [fn () => issued(['spending_controls' => ['allowed_categories' => ['bakeries']]]), 100, [], 'authorization_controls'],
+    'too much at once' => [fn () => issued(['spending_controls' => ['spending_limits' => [['amount' => 1000, 'interval' => 'per_authorization']]]]), 1001, [], 'authorization_controls'],
     'too much in a month' => [function () {
         spend($card = issued(['spending_controls' => ['spending_limits' => [['amount' => 1000, 'interval' => 'monthly']]]]), 600);
 
         return $card;
-    }, 401, [], 'spending_controls'],
+    }, 401, [], 'authorization_controls'],
     'too much for the person' => [function () {
         $person = employee(['spending_controls' => ['spending_limits' => [['amount' => 1000, 'interval' => 'all_time']]]]);
         helper('transactions/create_force_capture', ['card' => issued(['cardholder' => $person]), 'amount' => 900]);
 
         return issued(['cardholder' => $person]);
-    }, 101, [], 'spending_controls'],
+    }, 101, [], 'authorization_controls'],
     'wrong code' => [fn () => issued(), 100, ['verification_data' => ['cvc_check' => 'mismatch']], 'verification_failed'],
 ]);
 
@@ -158,8 +158,10 @@ it('has room again after a reversal', function () {
     expect(spend($card, 1)->approved)->toBeFalse();
 
     expect(helper("authorizations/{$first->id}/reverse", ['reverse_amount' => 400]))->status->toBe('pending')->amount->toBe(600)
-        ->and(helper("authorizations/{$first->id}/reverse"))->status->toBe('reversed')->amount->toBe(0)
-        ->and(spend($card, 1000)->approved)->toBeTrue();
+        ->and(fn () => helper("authorizations/{$first->id}/reverse"))->toThrow(InvalidRequestException::class, 'already partially reversed')
+        ->and(helper('authorizations/'.($second = spend($card, 400))->id.'/reverse'))->status->toBe('reversed')->amount->toBe(0)
+        ->and($second->approved)->toBeTrue()
+        ->and(spend($card, 401)->approved)->toBeFalse();
 });
 
 it('grows and expires an authorization', function () {
@@ -169,7 +171,7 @@ it('grows and expires an authorization', function () {
     $refused = helper("authorizations/{$first->id}/increment", ['increment_amount' => 90000]);
 
     expect($grown)->amount->toBe(12000)->and($grown->request_history)->toHaveCount(2)
-        ->and($refused)->amount->toBe(12000)->approved->toBeTrue()->and($refused->request_history[0]->approved)->toBeFalse()
+        ->and($refused)->amount->toBe(12000)->approved->toBeTrue()->and($refused->request_history[2]->approved)->toBeFalse()
         ->and(helper("authorizations/{$first->id}/expire")->status)->toBe(Version::isBefore('2025-03-31.basil') ? 'reversed' : 'expired');
 });
 
@@ -181,8 +183,8 @@ it('captures in parts and refunds', function () {
 
     expect($last->transactions[1]->amount)->toBe(-2000)
         ->and($refund)->type->toBe('refund')->amount->toBe(500)->authorization->toBe($authorization->id);
-    helper("transactions/{$last->transactions[1]->id}/refund", ['refund_amount' => 1501]);
-})->throws(InvalidRequestException::class, 'Only 1500');
+    helper("transactions/{$last->transactions[1]->id}/refund", ['refund_amount' => 2001]);
+})->throws(InvalidRequestException::class, 'can not exceed');
 
 it('replaces a card', function () {
     $old = issued();
@@ -195,20 +197,20 @@ it('replaces a card', function () {
     expect(stripe()->issuing->cards->retrieve($old)->status)->toBe('canceled');
 
     stripe()->issuing->cards->create(['currency' => 'usd', 'type' => 'virtual', 'replacement_for' => $new->id, 'replacement_reason' => 'stolen']);
-})->throws(InvalidRequestException::class, 'Cancel a card');
+})->throws(InvalidRequestException::class, 'must have a `cancellation_reason`');
 
 it('disputes a purchase', function (Closure $end, string $status, array $events) {
     $purchase = helper('transactions/create_force_capture', ['card' => issued(), 'amount' => 700]);
-    $dispute = stripe()->issuing->disputes->create(['transaction' => $purchase->id]);
-    expect($dispute)->amount->toBe(700)->status->toBe('unsubmitted')->and($dispute->evidence->reason)->toBe('fraudulent');
-    expect(fn () => stripe()->issuing->disputes->submit($dispute->id))->toThrow(InvalidRequestException::class, 'no explanation');
-    stripe()->issuing->disputes->update($dispute->id, ['evidence' => ['fraudulent' => ['explanation' => 'Not mine.']]]);
+    $dispute = stripe()->issuing->disputes->create(['transaction' => $purchase->id, 'evidence' => ['reason' => 'not_received']]);
+    expect($dispute)->amount->toBe(700)->status->toBe('unsubmitted')->and($dispute->evidence->reason)->toBe('not_received');
+    expect(fn () => stripe()->issuing->disputes->submit($dispute->id))->toThrow(InvalidRequestException::class, 'the following evidence fields: product_type, product_description, expected_at');
+    stripe()->issuing->disputes->update($dispute->id, ['evidence' => ['not_received' => ['expected_at' => 1798761600, 'product_description' => 'A chair', 'product_type' => 'merchandise']]]);
 
     $end($this->fake->issuedDispute($dispute->id), $dispute->id);
 
     expect(stripe()->issuing->disputes->retrieve($dispute->id)->status)->toBe($status)
         ->and(stripe()->issuing->transactions->retrieve($purchase->id)->dispute)->toBe($dispute->id)
-        ->and(array_slice(issuingEvents($this->fake), 1))->toBe(['issuing_dispute.created', 'issuing_dispute.updated', ...$events]);
+        ->and(array_slice(issuingEvents($this->fake), 1))->toBe(['issuing_transaction.updated', 'issuing_dispute.created', 'issuing_dispute.updated', ...$events]);
 })->with([
     'won' => [function ($times, $id) {
         stripe()->issuing->disputes->submit($id);
@@ -234,7 +236,8 @@ it('adds a card to a wallet', function () {
 
 it('designs a card', function () {
     $bundle = stripe()->request('get', '/v1/issuing/physical_bundles', [], [])->data[0];
-    $design = stripe()->request('post', '/v1/issuing/personalization_designs', ['physical_bundle' => $bundle->id, 'name' => 'Ours', 'lookup_key' => 'ours', 'preferences' => ['is_default' => 'true']], []);
+    $logo = stripe()->files->create(['purpose' => 'issuing_logo', 'file' => fopen(__DIR__.'/../Fixtures/card-logo.png', 'r')])->id;
+    $design = stripe()->request('post', '/v1/issuing/personalization_designs', ['physical_bundle' => $bundle->id, 'card_logo' => $logo, 'carrier_text' => ['header_title' => 'Hello'], 'name' => 'Ours', 'lookup_key' => 'ours', 'preferences' => ['is_default' => 'true']], []);
     expect($design->status)->toBe('review');
 
     helper("personalization_designs/{$design->id}/activate");
@@ -457,10 +460,10 @@ it('declines the cards of someone whom Stripe does not know well enough', functi
 
 it('buys in another currency at the rate that the test gives', function () {
     $card = issued();
-    $purchase = spend($card, 400, ['merchant_amount' => 360, 'merchant_currency' => 'gbp']);
+    $purchase = $this->fake->issuedCard($card)->requests(400, ['merchant_amount' => 360, 'merchant_currency' => 'gbp'])->decoded()->data->object->pending_request;
     expect([$purchase->amount, $purchase->merchant_amount, $purchase->merchant_currency])->toBe([400, 360, 'gbp']);
 
-    $half = helper("authorizations/{$purchase->id}/capture", ['capture_amount' => 200])->transactions[0];
+    $half = helper("authorizations/{$this->fake->issuedCard($card)->answers(true)->decoded()->data->object->id}/capture", ['capture_amount' => 200])->transactions[0];
     expect([$half->amount, $half->merchant_amount])->toBe([-200, -180])
         ->and(fn () => spend($card, 400, ['merchant_currency' => 'gbp']))->toThrow(UnsupportedRequest::class, 'only the card network knows the rate');
     StripeFake::finish();
@@ -476,8 +479,9 @@ it('uses an exchange rate of the test for a purchase in another currency', funct
     expect($purchase->amount)->toBe(1000);
 
     $this->fake->hasExchangeRate('usd', 'jpy', '150');
-    $purchase = spend($card, 1500, ['currency' => 'jpy']);
-    expect([$purchase->amount, $purchase->currency, $purchase->merchant_amount, $purchase->merchant_currency])->toBe([1000, 'usd', 1500, 'jpy']);
+    $taken = helper('transactions/create_force_capture', ['card' => $card, 'amount' => 1500, 'currency' => 'jpy']);
+    expect([$taken->amount, $taken->currency, $taken->merchant_amount, $taken->merchant_currency])->toBe([-1000, 'usd', -1500, 'jpy'])
+        ->and(spend($card, 1500, ['currency' => 'jpy'])->request_history[0]->reason)->toBe('not_allowed');
 })->skip(Version::isBefore('2024-11-20'), 'This API version has no merchant_amount for a test purchase.');
 
 // https://docs.stripe.com/issuing/cards/pin-management#online-and-offline-pins
@@ -531,3 +535,27 @@ it('checks whether a cardholder is complete', function () {
     expect(stripe()->issuing->cards->update($card, ['status' => 'active'])->status)->toBe('active')
         ->and(stripe()->issuing->cardholders->create(['name' => 'Acme', 'type' => 'company', 'billing' => ['address' => CARDHOLDER_ADDRESS]])->requirements->past_due)->toBe([]);
 });
+
+// https://docs.stripe.com/issuing/purchases/disputes#testing-disputes
+it('decides a dispute by its explanation', function (string $explanation, string $status, int $money) {
+    [$card, $account] = treasuryCard(10000);
+    $purchase = helper('transactions/create_force_capture', ['card' => $card, 'amount' => 700]);
+    $dispute = stripe()->issuing->disputes->create(['transaction' => $purchase->id, 'evidence' => ['reason' => 'fraudulent', 'fraudulent' => ['explanation' => $explanation]]]);
+
+    expect(stripe()->issuing->disputes->submit($dispute->id)->status)->toBe('submitted')
+        ->and(stripe()->issuing->disputes->retrieve($dispute->id)->status)->toBe($status)
+        ->and(stripe()->treasury->financialAccounts->retrieve($account)->balance->cash->usd)->toBe($money);
+})->with([['winning_evidence', 'won', 10000], ['losing_evidence', 'lost', 9300]]);
+
+it('needs a financial account for a card once there is one', function () {
+    treasuryCard(100);
+    issued();
+})->throws(InvalidRequestException::class, 'financial_account');
+
+it('makes a design for the cards that name none', function () {
+    $made = fn () => stripe()->issuing->cards->retrieve(issued(['type' => 'physical', 'shipping' => ['name' => 'Jenny Rosen', 'service' => 'express', 'address' => CARDHOLDER_ADDRESS]]));
+    $first = $made();
+
+    expect($first->shipping->carrier)->toBe('fedex')
+        ->and($first->personalization_design)->toStartWith('ipcd_')->toBe($made()->personalization_design);
+})->skip(Version::isBefore('2023-10-16'));

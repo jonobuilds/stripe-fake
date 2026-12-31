@@ -83,6 +83,14 @@ final class OpenApi
         if (($object['payment_method_options']['card']['request_three_d_secure'] ?? null) === 'challenge' && Version::isBefore('2023-10-16')) { // Stripe takes and shows it here too. Checked in Stripe test mode on 2026-12-30.
             $object['payment_method_options']['card']['request_three_d_secure'] = 'any';
         }
+        if ($schema === 'issuing.authorization') { // The reason of a limit, which no list of Stripe names. Checked in Stripe test mode on 2026-12-31.
+            $object['request_history'] = array_map(fn (array $one): array => ($one['reason'] ?? null) === 'authorization_controls' ? ['reason' => 'spending_controls'] + $one : $one, $object['request_history'] ?? []);
+        }
+        if ($schema === 'treasury.financial_account' && Version::isBefore('2026-09-30.endive')) { // Stripe shows the newest network here too. Checked in Stripe test mode on 2026-12-31.
+            foreach ($object['financial_addresses'] ?? [] as $position => $address) {
+                $object['financial_addresses'][$position]['supported_networks'] = array_values(array_diff($address['supported_networks'], ['rtp']));
+            }
+        }
         if ($schema === 'deleted_terminal.reader' && Version::isBefore('2026-02-25.clover')) { // Older versions show these too. Checked in Stripe test mode on 2026-12-29.
             unset($object['device_type'], $object['serial_number']);
         }
@@ -130,7 +138,7 @@ final class OpenApi
             $values[$name] = match (true) {
                 ! is_array($value) => $value,
                 $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, $unlisted)),
-                $name === 'financial_addresses' && $isFirst => self::withoutUnlistedTransfers(array_values(array_filter($value, fn (mixed $address): bool => ! in_array($address['type'] ?? null, ['aba', 'swift'], true)))),
+                $name === 'financial_addresses' && $isFirst && array_is_list($value) => self::withoutUnlistedTransfers(array_values(array_filter($value, fn (mixed $address): bool => ! in_array($address['type'] ?? null, ['aba', 'swift'], true)))),
                 default => self::withoutUnlistedTransfers($value),
             };
         }

@@ -10,7 +10,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 /**
  * Financial accounts, and the book of what moved in and out of them.
  *
- * All of it follows the documentation, because Stripe test mode only has it for accounts with Treasury.
+ * Compared with Stripe test mode in tests/Contract/TreasuryStories.php, except for what a closed account forwards.
  *
  * @internal
  *
@@ -42,6 +42,11 @@ final readonly class Treasury implements Endpoints
         'outbound_flows' => ['financial_addresses.aba', 'intra_stripe_flows', 'outbound_payments.ach', 'outbound_payments.us_domestic_wire', 'outbound_transfers.ach', 'outbound_transfers.us_domestic_wire'],
     ];
 
+    /** An account without anything in this many days closes without saying where later money goes. Checked in Stripe test mode on 2026-12-31. */
+    private const QUIET = 75;
+
+    public const HOLDER = 'Jenny Rosen';
+
     private const ROUTING_NUMBER = '0000000001';
 
     private Resource $accounts;
@@ -49,7 +54,7 @@ final readonly class Treasury implements Endpoints
     public function __construct(private Library $library, private Events $events)
     {
         $this->accounts = new Resource(
-            $library, $events, self::ACCOUNT, self::ACCOUNTS, 'fa', 'financial_account',
+            $library, $events, self::ACCOUNT, self::ACCOUNTS, 'fa', 'id',
             create: fn (array $given): array => $given, without: ['create', 'update'], called: 'financial account', filters: ['status' => 'status'],
         );
     }
@@ -64,7 +69,7 @@ final readonly class Treasury implements Endpoints
             order: fn (array $shown, array $given): mixed => ($given['order_by'] ?? null) === 'posted_at' && is_array($shown['status_transitions']) ? $shown['status_transitions']['posted_at'] : $shown['created'],
             isListed: function (array $shown, array $given): bool {
                 if (isset($given['status_transitions']) && (($given['status'] ?? null) !== 'posted' || ($given['order_by'] ?? null) !== 'posted_at')) {
-                    throw StripeError::rule('A list by status_transitions also needs status=posted and order_by=posted_at.', 'status_transitions');
+                    throw StripeError::rule('A list by status_transitions also needs status=posted and order_by=posted_at.', 'order_by');
                 }
                 $posted = is_array($given['status_transitions'] ?? null) ? $given['status_transitions']['posted_at'] ?? null : null;
 
@@ -94,7 +99,9 @@ final readonly class Treasury implements Endpoints
             'POST '.self::ACCOUNTS.'/{id}/features' => function (RecordedRequest $request, ApiVersion $version, string $id): Response {
                 $given = Input::read($request, $version, 'POST '.self::ACCOUNTS.'/{id}/features');
                 $account = $this->account($id, $request->account(), 404);
+                $before = clone $account;
                 $this->request($account, $given);
+                $this->tellFeatures($before, $account);
                 $response = $this->features($account, $version);
                 $this->activate($account);
 
@@ -105,7 +112,7 @@ final readonly class Treasury implements Endpoints
 
     public function account(string $id, ?string $owner, int $status = 400): Record
     {
-        return $this->library->record(self::ACCOUNT, $id, $owner) ?? throw StripeError::noSuch($status, 'financial account', $id, 'financial_account');
+        return $this->library->record(self::ACCOUNT, $id, $owner) ?? throw StripeError::noSuch($status, 'financial_account', $id, $status === 404 ? 'id' : 'financial_account');
     }
 
     /** The account of a flow, which has to be open. */
@@ -305,9 +312,7 @@ final readonly class Treasury implements Endpoints
         $before = clone $account;
         $account->values = Input::merge($account->values, $given);
         $this->request($account, $features);
-        if ($account->map('platform_restrictions') !== $before->map('platform_restrictions')) {
-            $this->events->changed(self::ACCOUNT.'.features_status_updated', $before, $account);
-        }
+        $this->tellFeatures($before, $account);
         $response = new Response(200, $account->toArray($version));
         $this->activate($account);
 
@@ -318,25 +323,40 @@ final readonly class Treasury implements Endpoints
     private function close(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::ACCOUNTS.'/{id}/close');
-        $account = $this->openAccount($this->account($id, $request->account(), 404)->id, $request->account());
+        $account = $this->account($id, $request->account(), 404);
+        if ($account->text('status') !== 'open') { // Once more does nothing. Checked in Stripe test mode on 2026-12-31.
+            return new Response(200, $account->toArray($version));
+        }
+        $isUsed = array_filter($this->library->records(self::TRANSACTION, $account->account), fn (Record $one): bool => $one->text('financial_account') === $id && $one->created > Clock::now() - self::QUIET * 86400) !== [];
+        if ($isUsed && ! is_array($given['forwarding_settings'] ?? null) && $account->map('_forwards') === []) {
+            throw StripeError::rule('You cannot close an account that has activity in the past '.self::QUIET.' days without providing forwarding_settings.');
+        }
         $this->forward($given, $account);
         if (array_filter(self::parts($account)) !== []) {
-            throw StripeError::rule('The balance of a financial account has to be zero before you close it.', 'financial_account');
+            throw StripeError::rule('The balance of a financial account has to be zero before you close it.');
         }
         foreach ($this->library->records('treasury.inbound_transfer', $account->account) as $transfer) {
             if ($transfer->text('financial_account') === $id && $transfer->text('status') === 'processing') {
-                throw StripeError::rule("The inbound transfer {$transfer->id} is still on its way.", 'financial_account');
-            }
-        }
-        foreach ($this->library->records(Issuing::CARD, $account->account) as $card) {
-            if ($card->text('financial_account') === $id && $card->text('status') !== 'canceled') {
-                throw StripeError::rule("The issued card {$card->id} still uses this financial account.", 'financial_account');
+                throw StripeError::rule("The inbound transfer {$transfer->id} is still on its way.");
             }
         }
         $before = clone $account;
-        $this->show($account, []); // Without its features, as the documentation has it for a closed account.
-        $account->values = [...$account->values, 'status' => 'closed', 'status_details' => ['closed' => ['reasons' => ['closed_by_platform']]]];
-        $this->events->changed(self::ACCOUNT.'.closed', $before, $account);
+        $this->show($account, []);
+        $account->values = [
+            ...$account->values,
+            'restricted_features' => [...$before->map('active_features'), ...$before->map('restricted_features')],
+            'status' => 'closed',
+            'status_details' => ['closed' => ['reasons' => ['closed_by_platform']]],
+        ];
+        $this->events->record(self::ACCOUNT.'.closed', $account);
+        $this->tellFeatures($before, $account);
+        foreach ($this->library->records(Issuing::CARD, $account->account) as $card) { // Checked in Stripe test mode on 2026-12-31.
+            if ($card->text('financial_account') === $id && $card->text('status') !== 'canceled') {
+                $old = clone $card;
+                $card->values['status'] = 'canceled';
+                $this->events->afterwards(fn () => $this->events->changed('issuing_card.updated', $old, $card));
+            }
+        }
 
         return new Response(200, $account->toArray($version));
     }
@@ -355,12 +375,22 @@ final readonly class Treasury implements Endpoints
             $one = $name === null || ! is_array($one) ? $one : $one[$name] ?? null;
             $wanted = is_array($one) ? $one['requested'] ?? null : null;
             if ($wanted === true && ($features[$feature] ?? null) !== 'active') {
-                $features[$feature] = 'pending';
+                $features[$feature] = $feature === 'intra_stripe_flows' ? 'active' : 'pending'; // It needs nobody but Stripe. Checked in Stripe test mode on 2026-12-31.
             } elseif ($wanted === false) {
                 unset($features[$feature]);
             }
         }
         $this->show($account, $features);
+    }
+
+    /** Tells which features became active, pending or restricted, and nothing else. Checked in Stripe test mode on 2026-12-31. */
+    private function tellFeatures(Record $before, Record $account): void
+    {
+        $old = clone $account;
+        $old->values = [...$old->values, ...array_intersect_key($before->values, ['active_features' => 1, 'pending_features' => 1, 'restricted_features' => 1])];
+        if ($before->map('active_features') !== $account->map('active_features') || $before->map('restricted_features') !== $account->map('restricted_features')) {
+            $this->events->changed(self::ACCOUNT.'.features_status_updated', $old, $account);
+        }
     }
 
     /** Stripe does this a moment later, and tells about it. */
@@ -376,13 +406,13 @@ final readonly class Treasury implements Endpoints
             if ($this->needsNumber($account)) {
                 $number = '00'.random_int(1000000000, 9999999999);
                 $account->values['financial_addresses'] = [[
-                    'aba' => ['account_holder_name' => 'Jenny Rosen', 'account_number_last4' => substr($number, -4), 'bank_name' => 'STRIPE TEST BANK', 'routing_number' => self::ROUTING_NUMBER],
-                    'supported_networks' => ['ach', 'us_domestic_wire'],
+                    'aba' => ['account_holder_name' => self::HOLDER, 'account_number_last4' => substr($number, -4), 'bank_name' => 'STRIPE TEST BANK', 'routing_number' => self::ROUTING_NUMBER],
+                    'supported_networks' => ['ach', 'us_domestic_wire', 'rtp'],
                     'type' => 'aba',
                 ]];
                 $account->values['financial_addresses.aba.account_number'] = $number;
             }
-            $this->events->changed(self::ACCOUNT.'.features_status_updated', $before, $account);
+            $this->tellFeatures($before, $account);
         });
     }
 
@@ -396,6 +426,9 @@ final readonly class Treasury implements Endpoints
     /** @param  array<array-key, mixed>  $features */
     private function show(Record $account, array $features): void
     {
+        if ($account->text('status') === 'closed') { // It keeps what it was closed with.
+            return;
+        }
         $restrictions = [];
         foreach (self::RESTRICTIONS as $direction => $restricted) {
             foreach (self::isRestricted($account, $direction) ? $restricted : [] as $feature) {
@@ -447,7 +480,7 @@ final readonly class Treasury implements Endpoints
     }
 
     /**
-     * Where Stripe sends what reaches the account after it closed. An answer never shows it.
+     * Where Stripe sends what reaches the account after it closed.
      *
      * @link https://docs.stripe.com/treasury/connect/legacy/v1/account-management/financial-accounts#handle-transactions-on-closed-accounts
      *

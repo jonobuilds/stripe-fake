@@ -244,6 +244,12 @@ final class Story
         }
     }
 
+    /** What Stripe test mode does within seconds takes days in the fake. */
+    public function passes(string $time): void
+    {
+        $this->fake?->timePasses($time);
+    }
+
     /** @param  Closure(): mixed  $remove */
     public function remove(Closure $remove): void
     {
@@ -663,6 +669,35 @@ final class Story
         if (($values['object'] ?? null) === 'price' && ($values['active'] ?? null) === false) { // Stripe uses the one that it made for the same amount on an earlier day.
             $values['created'] = max($this->start, $values['created'] ?? 0);
         }
+        if (($values['object'] ?? null) === 'issuing.card') { // Stripe draws these.
+            unset($values['cvc'], $values['exp_month'], $values['exp_year'], $values['last4'], $values['number']);
+        }
+        if (array_key_exists('reason_message', $values)) { // Purchases in test mode were always asked for in the same week of 2026.
+            unset($values['requested_at']);
+        }
+        if (array_key_exists('eta', $values) && array_key_exists('tracking_number', $values)) { // Ends at midnight in California, so the hours differ by the time of day.
+            $values['eta'] = is_int($values['eta']) ? 'a time' : $values['eta'];
+        }
+        if (is_string($values['hosted_regulatory_receipt_url'] ?? null)) {
+            $values['hosted_regulatory_receipt_url'] = 'a page';
+        }
+        if (is_string($values['description'] ?? null)) {
+            $values['description'] = preg_replace('/ ibt_\w+$/', ' ibt_id', $values['description']);
+        }
+        if (is_int($values['expected_arrival_date'] ?? null)) { // The start of a day.
+            $values['expected_arrival_date'] = 'a day';
+        }
+        if (is_string($values['flow_type'] ?? null) && is_string($values['description'] ?? null)) { // The end of a card number, and what it is about. The name of an account is its own.
+            $values['description'] = preg_replace(['/^(?!Created from)[^|(]+(?= \(\d{4}\) \| Outbound| \| Received credit)/', '/\(\d{4}\)/', '/_(?=\w*\d)[a-zA-Z0-9]{14,}/'], ['a name', '(last4)', '_id'], $values['description']);
+        }
+        foreach (['active_features', 'pending_features', 'restricted_features'] as $features) { // Stripe has them in no order.
+            if (is_array($values[$features] ?? null)) {
+                sort($values[$features]);
+            }
+        }
+        if (($values['object'] ?? null) === 'issuing.token') { // Stripe draws it, sometimes with letters.
+            unset($values['last4']);
+        }
         if (! $this->hasTimes) {
             unset($values['arrival_date'], $values['created']);
             if (is_array($values['trace_id'] ?? null)) {
@@ -696,6 +731,7 @@ final class Story
                 is_string($value) && preg_match('/^(FinanceReportRun )?frr_\w+\.?/', $value) === 1 => preg_replace('/frr_\w+/', '<frr>', $value),
                 $name === 'description' && is_string($value) && str_contains($value, 'arbon removal order by ') => strstr($value, ' climorder_', true),
                 $name === 'description' && is_string($value) && preg_match('/^(\d+ × |Trial |Free trial |Unused time|Remaining time|Time on |.* \(tier \d)/iu', $value) === 1 => 'made by Stripe',
+                is_string($value) && str_starts_with($value, 'ics_standard_') => '<ics>',
                 is_string($value) && preg_match('/^([a-z]+(?:_[a-z]+)*)_(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}$/', $value, $match) === 1 => "<{$match[1]}>",
                 is_string($value) && ($this->met[$value] ?? null) === 'coupon' => '<coupon>',
                 default => $value,
@@ -796,6 +832,10 @@ final class Story
             $isLeftOut = str_starts_with($event->type, 'charge.') && (! $this->followsCharges || ($event->request?->id === null && ! str_starts_with($event->type, 'charge.dispute.')));
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
             // The first settings of an account, which it only gets once at Stripe.
+            // Stripe also sends the events of Treasury under other names, which its documentation does not have.
+            $isLeftOut = $isLeftOut || preg_match('/^(financial_account|(received|outbound|inbound)_\w+|(credit|debit)_reversal)\./', $event->type) === 1;
+            // It activates features one by one, as they are ready.
+            $isLeftOut = $isLeftOut || $event->type === 'treasury.financial_account.features_status_updated';
             $isLeftOut = $isLeftOut || ($event->type === 'tax.settings.updated' && isset($event->data->previous_attributes['status']));
             // A new account numbers the invoices of each customer.
             $isLeftOut = $isLeftOut || ($event->type === 'customer.updated' && isset($event->data->previous_attributes['next_invoice_sequence']));
@@ -814,6 +854,9 @@ final class Story
             }
             $seen = Scenarios::event($event);
             $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
+            if ($object->object === 'issuing.authorization' && Version::isBefore('2025-03-31.basil') && $seen[1] === 'expired') { // Only the list of events uses the newer name already.
+                $seen[1] = 'reversed';
+            }
             if ($object->object === 'subscription' && Version::isBefore('2024-04-10')) { // Which these versions don't have yet.
                 $seen[2] = array_values(array_diff($seen[2], ['invoice_settings']));
             }

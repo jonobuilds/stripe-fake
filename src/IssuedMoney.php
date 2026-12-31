@@ -12,7 +12,7 @@ use Closure;
  * A test that never gave the Issuing balance any money has all it needs, and sees no balance transactions. Once there was any, a purchase
  * without enough of it is declined. A financial account always counts.
  *
- * All of it follows the documentation, because Stripe test mode only has it for accounts with Issuing.
+ * What a card does to its financial account is compared in tests/Contract. The Issuing balance follows the documentation.
  *
  * @internal
  *
@@ -123,7 +123,7 @@ final readonly class IssuedMoney implements Endpoints
         $treasury = $authorization->map('treasury');
         $transaction = $treasury['transaction'] ?? null;
         if (! is_string($transaction)) {
-            $transaction = $this->treasury->begin($account, 'issuing_authorization', $authorization->id, -$amount, self::seller($authorization), 'open', $impact, $what);
+            $transaction = $this->treasury->begin($account, 'issuing_authorization', $authorization->id, -$amount, self::describe($card, 'Authorization', $authorization), 'open', $impact, $what);
             $this->treasury->attach($transaction, $authorization);
         } elseif ($held + $amount === 0) { // "Transactions transition to void when the amount is zero"
             $this->treasury->adjust($transaction, -$amount);
@@ -151,8 +151,8 @@ final readonly class IssuedMoney implements Endpoints
         $details = ['billing_details' => ['address' => TreasuryFlows::NO_ADDRESS, 'email' => null, 'name' => null], 'issuing_card' => $card->id, 'type' => 'issuing_card'];
         $linked = ['issuing_authorization' => $authorization?->id, 'issuing_transaction' => $transaction->id];
         $flow = $isDebit
-            ? $this->flows->debit($account, -$amount, self::seller($transaction), 'card', $details, $linked)
-            : $this->flows->credit($account, $amount, self::seller($transaction), 'card', $details, $linked);
+            ? $this->flows->debit($account, -$amount, self::seller($transaction), 'card', $details, $linked, says: self::describe($card, 'Purchase', $transaction))
+            : $this->flows->credit($account, $amount, self::seller($transaction), 'card', $details, $linked, says: self::describe($card, 'Refund', $transaction));
         $transaction->values['treasury'] = ['received_credit' => $isDebit ? null : $flow->id, 'received_debit' => $isDebit ? $flow->id : null];
         if ($authorization !== null) {
             $treasury = $authorization->map('treasury') + ['received_credits' => [], 'received_debits' => [], 'transaction' => null];
@@ -162,17 +162,24 @@ final readonly class IssuedMoney implements Endpoints
         }
     }
 
-    /** The card network gave the money of a dispute back. */
-    public function giveBack(Record $dispute, Record $card): void
+    /** An application disputes a purchase. Its financial account shows that at once. Checked in Stripe test mode on 2026-12-31. */
+    public function askBack(Record $dispute, Record $card): void
     {
-        $account = $this->accountOf($card);
-        if ($account !== null) {
-            $treasury = $dispute->map('treasury');
-            $debit = is_string($treasury['received_debit'] ?? null) ? $this->library->record('treasury.received_debit', $treasury['received_debit'], $dispute->account) : null;
-            if ($debit !== null) {
-                $dispute->values['treasury'] = [...$treasury, 'debit_reversal' => $this->flows->giveBackDisputed($debit, $dispute)->id];
-            }
-        } elseif ($this->balance->isKept(Balance::ISSUING, $card->account)) {
+        $treasury = $dispute->map('treasury');
+        $debit = is_string($treasury['received_debit'] ?? null) ? $this->library->record('treasury.received_debit', $treasury['received_debit'], $dispute->account) : null;
+        if ($debit !== null && $this->accountOf($card) !== null) {
+            $dispute->values['treasury'] = [...$treasury, 'debit_reversal' => $this->flows->disputes($debit, $dispute)->id];
+        }
+    }
+
+    /** The card network decided about a dispute. */
+    public function giveBack(Record $dispute, Record $card, bool $isWon): void
+    {
+        $reversal = $this->library->record('treasury.debit_reversal', is_string($id = $dispute->map('treasury')['debit_reversal'] ?? null) ? $id : '', $dispute->account);
+        if ($reversal !== null) {
+            $purchase = $this->library->record('issuing.transaction', $dispute->text('transaction') ?? '', $dispute->account);
+            $this->flows->decides($reversal, $isWon, $purchase === null ? '' : self::describe($card, 'Dispute', $purchase));
+        } elseif ($isWon && $this->accountOf($card) === null && $this->balance->isKept(Balance::ISSUING, $card->account)) {
             $dispute->values['balance_transactions'] = [$this->enter('issuing_dispute', $dispute, $dispute->number('amount'))];
         }
     }
@@ -182,11 +189,29 @@ final readonly class IssuedMoney implements Endpoints
         return $this->balance->add(Id::make('txn'), $type, $source->id, $amount, (string) $source->text('currency'), null, $source->account, true, balance: Balance::ISSUING);
     }
 
+    /** Such as "Jenny Rosen (4242) | Purchase | Rocket Rides | Bakeries". Checked in Stripe test mode on 2026-12-31. */
+    private static function describe(Record $card, string $what, Record $of): string
+    {
+        $seller = $of->map('merchant_data');
+        $holder = $card->values['cardholder'];
+
+        return ($holder instanceof Record ? $holder->text('name') : '')." ({$card->text('last4')}) | {$what} | ".(is_string($seller['name'] ?? null) ? $seller['name'] : '').' | '.(self::category($seller['category'] ?? null)[1] ?? '');
+    }
+
     private static function seller(Record $of): string
     {
         $name = $of->map('merchant_data')['name'] ?? null;
 
         return is_string($name) ? $name : 'Card purchase';
+    }
+
+    /** @return array{string, string}|null The code of a category of sellers, and its name. */
+    public static function category(mixed $category): ?array
+    {
+        /** @var array<string, array{string, string}> $all */
+        $all = require __DIR__.'/merchant-categories.php';
+
+        return is_string($category) ? $all[$category] ?? null : null;
     }
 
     /**

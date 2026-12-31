@@ -22,7 +22,7 @@ final class SandboxStories
     /** @return array<string, Closure(Story): void> */
     public static function all(): array
     {
-        return [...self::settings(), ...self::taxes(), ...self::money(), ...self::methods(), ...UnpaidSandboxStories::all(), ...ShareSandboxStories::all(), ...AccountSandboxStories::all(), ...PayoutSandboxStories::all(), ...IssuingSandboxStories::all(), ...PhaseShareStories::all(), ...SellerStories::all()];
+        return [...self::settings(), ...self::taxes(), ...self::money(), ...self::methods(), ...UnpaidSandboxStories::all(), ...ShareSandboxStories::all(), ...AccountSandboxStories::all(), ...PayoutSandboxStories::all(), ...IssuingSandboxStories::all(), ...PhaseShareStories::all(), ...IssuedCardStories::all(), ...TreasuryStories::all(), ...SellerStories::all()];
     }
 
     /** @return array<string, Closure(Story): void> */

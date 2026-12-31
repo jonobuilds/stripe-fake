@@ -7,7 +7,7 @@ namespace JonoBuilds\StripeFake\Tests\Contract;
 use Closure;
 use Stripe\Issuing\Cardholder;
 
-/** Stories about Issuing in the US sandbox. Its account for the money of cards never opened, so there are none about cards. */
+/** Stories about cardholders in the US sandbox. Those about cards need a seller, see IssuedCardStories. */
 final class IssuingSandboxStories
 {
     private const HOME = ['address' => ['line1' => '510 Townsend St', 'city' => 'San Francisco', 'state' => 'CA', 'postal_code' => '94103', 'country' => 'US']];

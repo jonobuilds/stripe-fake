@@ -154,21 +154,22 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 
 | Situation | What the fake answers | Why it is uncertain |
 | --- | --- | --- |
-| The cards of [Issuing](/guide/issuing), their designs, purchases and disputes | they follow the documentation. The codes and words of many errors are guesses | Stripe made no cards for the account used for the comparison. Cardholders were compared |
+| The balance of [Issuing](/guide/issuing), settlements, PINs, cards in phone wallets and fraud challenges | they follow the documentation. The codes and words of their errors are guesses | the cards in the comparison spend from a financial account. Cards, designs, purchases and disputes were compared |
 | A [cardholder](/guide/issuing#cardholders-whom-stripe-asks-for-more) who is a company | allowed | Stripe refused companies for the account in the United States that was used for the comparison |
 | What a cardholder has to give | nothing, until your test calls [`checksCardholders()`](/guide/issuing#cardholders-whom-stripe-asks-for-more). Cards are only refused when Stripe has looked at the cardholder and something is missing | it depends on the program. The account used for the comparison needs the name and the terms |
-| [Treasury](/guide/treasury) and scheduled queries of Sigma | they follow the documentation. The codes and words of many errors are guesses | the accounts used for the comparison do not have these products |
+| Scheduled queries of Sigma | they follow the documentation. The codes and words of many errors are guesses | the accounts used for the comparison do not have them |
+| The events of [Treasury](/guide/treasury) | only those that start with `treasury.` | Stripe also sends them without that word, such as `outbound_payment.posted`, and does not document those |
+| Money for a financial account that the platform [restricts](/guide/treasury#restrictions) | it fails with `account_frozen`, except by wire | not compared |
 | A reader that is offline or loses its connection, and a customer who cancels at the reader | the documented code | a simulated reader cannot do it |
 | The results of an [identity check](/guide/identity) | they follow the documentation | a person has to send in a document |
 | The address of a Terminal location | the fields and the format of the postal code that a country needs | compared for Great Britain, Ireland, Hong Kong, France, the Netherlands, Spain, the United States and Japan. The others follow the documentation |
 | Interac, eftpos, card numbers typed into a reader, and apps on readers | they follow the documentation | the account used for the comparison is in Great Britain, and may not install apps |
-| What a closed financial account shows of money that it [forwards](/guide/treasury#accounts-that-were-closed) | another financial account gets the received credit itself. For a bank account, the closed one shows the money coming in and going out | not documented |
+| What a closed financial account shows of money that it [forwards](/guide/treasury#accounts-that-were-closed) | another financial account gets the received credit itself. For a bank account, the closed one shows the money coming in and going out | not documented, and Stripe's test helpers do not forward money |
 | The `reason` of a declined purchase with a wrong or blocked [PIN](/guide/issuing#pins) | `verification_failed` and `pin_blocked`. The result of the check is not on the object | Stripe's reference has no field for it |
 | How a [report](/guide/reports) about tax names a tax other than VAT and sales tax | by its name in Stripe's tax reference | the comparison had VAT of Great Britain and sales tax of California only |
 | A time in the CSV of a query of [Sigma](/guide/reports#what-the-query-reads) | `2026-12-30 13:04:05.000` | the values of queries were compared, but not a file of a scheduled query |
 | A purchase when the Issuing balance is empty | approved until your test puts money there for the first time, and declined with `insufficient_funds` afterwards | this is a choice of the fake, so that a test without a balance works |
 | Which reason a declined purchase gets on a card that ended by itself, and on a financial account that is restricted | `spending_controls` and `not_allowed` | not documented |
-| A dispute of a purchase from a financial account that is won | the debit reversal succeeds at once | Stripe gives no time |
 | Bank accounts that a customer [connected](/guide/bank-connections) | they follow the documentation. A new refresh is possible at once, and disconnecting clears the balance and the owners | a person has to sign in to a bank. Sessions were compared |
 | A [Climate order](/guide/climate) that is delivered, delayed, replaced or cancelled by Stripe | it follows the documentation | it takes years. Placing and cancelling an order was compared |
 | The prices of Climate products | those of one day in December 2026, and examples for some currencies | Stripe changes them every day |
@@ -211,7 +212,7 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | What Stripe finds for an account signal | what your test says, and pending until then | in test mode Stripe answers by itself, always with a normal risk |
 | Reviews | they follow the documentation | no test card of Stripe opens one. Only the errors for an unknown ID were compared |
 | A webhook endpoint with a local address, such as `http://localhost` | allowed | Stripe refuses it. The [local server](/guide/local-server) needs it to send events to your computer |
-| A purchase that an endpoint for `issuing_authorization.request` answers | it follows the documentation | the accounts used for the comparison have no cards of Issuing |
+| A purchase that an endpoint for `issuing_authorization.request` answers | it follows the documentation | it was not compared |
 | `/v2/billing` on the API versions before 2026-01-28.clover | the same as on that version | Stripe's specification leaves `/v2` out before it |
 
 ## Error messages
