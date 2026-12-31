@@ -394,22 +394,24 @@ final readonly class Sums
      */
     private static function taxes(array $rates, array $left): array
     {
-        $exact = $rounded = $known = $net = [];
+        $exact = $rounded = $known = $net = $wholes = [];
         $taxes = array_fill_keys(array_keys($rates), []);
         foreach ($rates as $line => $own) {
             $inside = array_sum(array_map(fn (Record $rate): float => $rate->is('inclusive') ? self::part($rate) : 0.0, $own));
             $net[$line] = $left[$line];
+            $wholes[$line] = self::PARTS + array_sum(array_map(fn (Record $rate): int => $rate->is('inclusive') ? self::parts($rate) : 0, $own));
             foreach ($own as $rate) {
                 $known[$rate->id] = $rate;
                 $price = $left[$line] / (1 + $inside);
                 $exact[$rate->id][$line] = $rate->is('inclusive') && $inside === self::part($rate) ? $left[$line] - $price : $price * self::part($rate);
-                $rounded[$rate->id][$line] = Rounding::nearest($exact[$rate->id][$line]);
+                $rounded[$rate->id][$line] = self::divided($left[$line], self::parts($rate), $wholes[$line]);
                 $net[$line] -= $rate->is('inclusive') ? $rounded[$rate->id][$line] : 0;
             }
         }
         $adjusted = $net;
         foreach ($rounded as $id => $ofLines) {
-            $difference = Rounding::nearest(array_sum($exact[$id])) - array_sum($ofLines);
+            $sum = self::sumOf(array_intersect_key($left, $ofLines), $wholes, $known[$id]) ?? Rounding::nearest(round(array_sum($exact[$id]), 6));
+            $difference = $sum - array_sum($ofLines);
             if ($difference !== 0) {
                 $line = array_keys($ofLines, $difference > 0 ? min($ofLines) : max($ofLines), true)[0];
                 $rounded[$id][$line] += $difference;
@@ -423,6 +425,27 @@ final readonly class Sums
         }
 
         return $taxes;
+    }
+
+    /**
+     * The tax of the invoice, without the small errors of fractions. Half a cent goes up, unless a line has a fraction without an end, such as
+     * 166.66: Stripe cuts those, so their sum stays a little below the half. Checked in Stripe test mode on 2026-12-28 and 2026-12-31.
+     *
+     * @param  array<string, int>  $left  What is to pay for each line.
+     * @param  array<string, int>  $wholes  What a price is with the taxes in it, in parts of the price without them.
+     * @return int|null Null when the lines have different taxes inside.
+     */
+    private static function sumOf(array $left, array $wholes, Record $rate): ?int
+    {
+        $bases = array_unique(array_intersect_key($wholes, $left));
+        if (count($bases) !== 1) {
+            return null;
+        }
+        $whole = min($bases);
+        $parts = self::parts($rate);
+        $isCut = array_filter($left, fn (int $amount): bool => abs($amount) * $parts % $whole * self::PARTS % $whole !== 0) !== [];
+
+        return self::divided(array_sum($left), $parts, $whole, isHalfDown: $isCut);
     }
 
     private static function part(Record $rate): float

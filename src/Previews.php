@@ -414,7 +414,7 @@ final readonly class Previews implements Endpoints
         }
         $preview = Invoice::previewOfWaiting($customer, $currency, PlanChanges::newestFirst($waiting));
         $preview->addToPreview($new, $changed);
-        $preview->discounts = $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $currency, null, $preview->created), $version, $preview->discounts);
+        $preview->discounts = $this->discounts->readFor($params, new Purchase($customer->id, $customer->account, $currency, null, $preview->created, isOfInvoice: true), $version, $preview->discounts);
         $preview->automaticTax = $this->taxRates->automatic($params);
         $preview->automaticTax?->ensureFits([...$waiting, ...$new], []);
         $preview->locate();

@@ -56,7 +56,7 @@ final readonly class InvoiceItems implements Endpoints
         if ($invoice !== null && $invoice->currency !== $price->currency) {
             throw StripeError::billingRule("The invoice is in {$invoice->currency}, not in {$price->currency}.");
         }
-        $subscription = $this->subscription($params, $request->account(), $customer);
+        $subscription = $this->subscription($params, $request->account(), $customer, $price->currency);
         $item = new InvoiceItem($customer->id, $price, $quantity, $amount, $customer->account, $subscription?->now() ?? $invoice?->now() ?? $customer->now());
         $item->decimal = $decimal;
         $item->clock = $customer->clock?->id;
@@ -502,12 +502,17 @@ final readonly class InvoiceItems implements Endpoints
         return $invoice->isDraft() ? $invoice : throw StripeError::invoiceNotEditable();
     }
 
-    private function subscription(Parameters $params, ?string $account, Customer $customer): ?Subscription
+    private function subscription(Parameters $params, ?string $account, Customer $customer, string $currency): ?Subscription
     {
         $id = $params->notEmpty('subscription');
         $subscription = $id === null ? null : $this->billing->subscription($id, $account);
 
-        return $id !== null && $subscription?->customer !== $customer->id ? throw StripeError::noSuchSubscription($id, 'subscription') : $subscription;
+        if ($id !== null && $subscription?->customer !== $customer->id) {
+            throw StripeError::noSuchSubscription($id, 'subscription');
+        }
+
+        return $subscription === null || $subscription->currency === $currency ? $subscription
+            : throw StripeError::billingRule("Invoices and Invoice Items must be created in the same currency as their associated subscription (`{$subscription->currency}`)."); // Checked in Stripe test mode on 2026-12-31.
     }
 
     private function find(string $id, RecordedRequest $request): InvoiceItem

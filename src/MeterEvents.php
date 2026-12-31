@@ -115,7 +115,7 @@ final class MeterEvents implements Endpoints
         $given = JsonInput::read($request, $version, self::PATH.'meter_event_adjustments');
         $cancel = is_array($given['cancel'] ?? null) ? $given['cancel'] : [];
         $identifier = is_string($cancel['identifier'] ?? null) ? $cancel['identifier'] : '';
-        if ($this->meters->isReported($request->account(), $identifier)) {
+        if ($this->meters->canTakeBack($request->account(), $identifier)) {
             $this->meters->takeBack($request->account(), $identifier);
         }
         if (! $this->meters->isTakenBack($request->account(), $identifier)) {

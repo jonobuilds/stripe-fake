@@ -45,7 +45,7 @@ final readonly class Basket
     /** The same, sent in this way. */
     public function sentWith(Record $rate): self
     {
-        return new self($this->lines, $this->discounts, $this->rates, $this->extras, ShippingRates::amount($rate, $this->currency()), $this->off, $this->automaticTax, $rate);
+        return new self($this->lines, $this->discounts, $this->rates, $this->extras, ShippingRates::amount($rate, $this->currency()) ?? 0, $this->off, $this->automaticTax, $rate);
     }
 
     /** @return array<string, mixed>|null What a session or an invoice shows about sending it. */
@@ -250,7 +250,7 @@ final readonly class Basket
             return InvoiceLine::ofItem($item, $line->id);
         }, $this->lines);
 
-        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shippingRate === null ? $this->shipping : ShippingRates::amount($this->shippingRate, $currency), automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shippingRate === null ? $this->shipping : ShippingRates::amount($this->shippingRate, $currency) ?? 0, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
     }
 
     /** @return array<array-key, mixed>|null Between which quantities the customer can choose, or null when they cannot. */

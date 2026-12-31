@@ -108,6 +108,9 @@ final class Invoice
 
     public ?int $dueDate = null;
 
+    /** The due date that passed without a payment, once its subscription knows. */
+    public ?int $overdueSince = null;
+
     /** @var list<Discount> */
     public array $discounts;
 
@@ -143,6 +146,9 @@ final class Invoice
 
     /** What credit notes gave back after it was paid. */
     public int $creditedAfter = 0;
+
+    /** What its credit notes gave back of the balance that had paid a part of it. */
+    private int $returned = 0;
 
     public int $creditNotes = 0;
 
@@ -604,23 +610,49 @@ final class Invoice
             return max(0, $this->total());
         }
 
-        return $this->settled === null ? max(0, $this->total() + $this->startingBalance()) : $this->settled['due'] - $this->creditedBefore;
+        return $this->settled === null ? max(0, $this->total() + $this->startingBalance()) : $this->settled['due'] - $this->creditedBefore + $this->returned;
     }
 
-    /** @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes */
-    public function credit(int $amount): void
+    /** What credit notes can still be for, also when the balance of the customer paid a part. Checked in Stripe test mode on 2026-12-31. */
+    public function creditable(): int
+    {
+        return $this->total() - $this->creditedBefore - $this->creditedAfter;
+    }
+
+    /**
+     * How much of a credit note is about money that nobody paid yet: what is left to pay, and then what the balance of the customer had paid.
+     *
+     * Checked in Stripe test mode on 2026-12-31.
+     */
+    public function creditedFirst(int $amount): int
+    {
+        $applied = $this->settled === null || $this->settled['starting'] >= 0 ? 0 : max(0, $this->total() - $this->settled['due'] - $this->returned);
+
+        return $this->status === 'paid' ? 0 : min($amount, $this->rest() + $applied);
+    }
+
+    /**
+     * @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes
+     *
+     * @return int What goes back to the balance of the customer.
+     */
+    public function credit(int $amount): int
     {
         if ($this->status === 'paid') {
             $this->creditedAfter += $amount;
 
-            return;
+            return 0;
         }
         // What was paid already goes back, and only the rest is no longer due. Checked in Stripe test mode on 2026-12-30.
-        $before = min($amount, $this->rest());
+        $before = $this->creditedFirst($amount);
+        $returned = max(0, $before - $this->rest());
         $this->creditedBefore += $before;
+        $this->returned += $returned;
         $this->creditedAfter += $amount - $before;
         // A payment that is no longer needed keeps its amount, also when the rest is too small to charge. Checked in Stripe test mode on 2026-12-29.
         $this->askForRest();
+
+        return $returned;
     }
 
     /** Its own payment is only for what is left. */

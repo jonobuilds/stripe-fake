@@ -193,6 +193,6 @@ trait CheckoutUpdates
      */
     private static function shippingOptions(array $rates, string $currency): array
     {
-        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id], $rates);
+        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency) ?? 0, 'shipping_rate' => $rate->id], $rates);
     }
 }

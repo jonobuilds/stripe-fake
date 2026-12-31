@@ -156,14 +156,29 @@ final class Renewals
             $subscription->pausedCollection = null;
             $this->events->changed('customer.subscription.updated', $before, $subscription);
         }
-        $latest = $subscription->latestInvoice;
-        if ($latest?->status === 'open' && $latest->isSent() && $latest->dueDate !== null && $latest->dueDate <= $time && $subscription->status === 'active') {
-            $subscription->moveTo($latest->dueDate);
-            $this->billing->markDelinquent($latest, true);
+        $late = $this->nextOverdue($subscription);
+        if ($late !== null && $late->dueDate <= $time) {
+            $subscription->moveTo((int) $late->dueDate);
+            $late->overdueSince = $late->dueDate;
+            $this->billing->markDelinquent($late, true);
             $this->becomePastDue($subscription);
         }
         $subscription->moveTo($time);
         $this->early->billUsage($subscription);
+    }
+
+    /** The invoice that was sent and should be paid first, also when the subscription has a later one. Checked in Stripe test mode on 2026-12-31. */
+    public function nextOverdue(Subscription $subscription): ?Invoice
+    {
+        $next = null;
+        foreach ($subscription->status === 'active' ? $this->billing->invoices($subscription->account) : [] as $invoice) {
+            if ($invoice->subscription === $subscription && ($invoice->reason !== 'manual' || $invoice === $subscription->latestInvoice) && $invoice->status === 'open' && $invoice->isSent()
+                && $invoice->dueDate !== null && $invoice->overdueSince !== $invoice->dueDate && $invoice->dueDate < ($next->dueDate ?? PHP_INT_MAX)) {
+                $next = $invoice;
+            }
+        }
+
+        return $next;
     }
 
     /** The invoices whose hour is over become final. */

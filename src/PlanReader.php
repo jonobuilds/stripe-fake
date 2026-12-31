@@ -484,11 +484,22 @@ final readonly class PlanReader
         }
     }
 
+    /**
+     * How many items a subscription has at most. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/quantities#multiple-subscription-items
+     */
+    private const MOST_ITEMS = ['classic' => 20, 'flexible' => 100, 'itemized' => 100];
+
     /** @param  list<SubscriptionItem>  $items */
     private function ensureFit(array $items, BillingMode $mode): void
     {
         if ($items === []) {
             return;
+        }
+        $most = self::MOST_ITEMS[$mode->value];
+        if (count($items) > $most) {
+            throw StripeError::billingRule("A subscription has at most {$most} items.");
         }
         Price::ensureCounted(array_sum(array_map(fn (SubscriptionItem $item): int => $item->price->total($item->quantity), $items)), $items[array_key_first($items)]->price->currency);
         $shortest = Subscription::shortestOf($items)->price;

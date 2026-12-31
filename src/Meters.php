@@ -34,6 +34,9 @@ final class Meters implements Endpoints
     /** @var array<string, true> Identifiers of events that were taken back, which Stripe goes on knowing. */
     private array $takenBack = [];
 
+    /** @link https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api#cancel-usage-events */
+    private const TIME_TO_TAKE_BACK = 24 * 60 * 60;
+
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly Billing $billing, private readonly Usage $usage, private readonly Delays $delays, private readonly UsageAlerts $alerts) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -154,6 +157,11 @@ final class Meters implements Endpoints
         return isset($this->reported[self::within($account, $identifier)]);
     }
 
+    public function canTakeBack(?string $account, string $identifier): bool
+    {
+        return ($this->reported[self::within($account, $identifier)]['received'] ?? 0) > Clock::now() - self::TIME_TO_TAKE_BACK;
+    }
+
     public function isTakenBack(?string $account, string $identifier): bool
     {
         return isset($this->takenBack[self::within($account, $identifier)]);
@@ -167,13 +175,17 @@ final class Meters implements Endpoints
         $this->usage->forget($identifier);
     }
 
-    /** @link https://docs.stripe.com/api/billing/meter-event-adjustment/create */
+    /**
+     * "You can only cancel events within 24 hours of Stripe receiving them."
+     *
+     * @link https://docs.stripe.com/api/billing/meter-event-adjustment/create
+     */
     private function adjust(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::ADJUSTMENTS);
         $cancel = is_array($given['cancel'] ?? null) ? $given['cancel'] : [];
         $identifier = is_string($cancel['identifier'] ?? null) ? $cancel['identifier'] : throw StripeError::missingParameter('cancel[identifier]');
-        if (! $this->isReported($request->account(), $identifier)) {
+        if (! $this->canTakeBack($request->account(), $identifier)) {
             throw StripeError::rule("There is no meter event with the identifier {$identifier}.");
         }
         $this->takeBack($request->account(), $identifier);

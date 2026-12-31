@@ -70,7 +70,7 @@ final readonly class SubscriptionItems implements Endpoints
     /** @link https://docs.stripe.com/api/subscription_items/delete */
     public function delete(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::DELETE, ['clear_usage', 'proration_behavior', 'proration_date']);
+        $params = Parameters::read($request, $version, self::DELETE, ['clear_usage', 'payment_behavior', 'proration_behavior', 'proration_date']);
         $subscription = $this->subscriptionOf($id, $request);
         if ($params->boolean('clear_usage')) {
             $this->reader->clearUsage($subscription, $id);
@@ -119,9 +119,11 @@ final readonly class SubscriptionItems implements Endpoints
 
     private function show(Subscription $subscription, string $id, ApiVersion $version, bool $isLost = false): Response
     {
-        $item = array_column($subscription->items, null, 'id')[$id];
+        $item = array_column($subscription->items, null, 'id')[$id] ?? null;
+        $isWaiting = $item === null && $subscription->goal !== null; // A new one that the customer has not paid. Checked in Stripe test mode on 2026-12-31.
+        $item ??= array_column($subscription->goal->items ?? [], null, 'id')[$id];
 
-        return new Response(200, $item->toArray($subscription, $version), isLost: $isLost);
+        return new Response(200, $item->toArray($isWaiting ? $subscription->goal : $subscription, $version), isLost: $isLost);
     }
 
     private function subscription(string $id, RecordedRequest $request): Subscription

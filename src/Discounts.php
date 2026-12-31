@@ -355,24 +355,26 @@ final class Discounts
         if ($code->text('customer') !== null && $code->text('customer') !== $purchase->customer) {
             throw $refuse('is for another customer');
         }
+        if ($purchase->isOfInvoice && is_int($limits['minimum_amount'] ?? null)) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::rule('This promotion code cannot be redeemed on an invoice item because it uses the `minimum_amount` restriction and the amount may change. See https://docs.stripe.com/billing/subscriptions/coupons#restrictions.');
+        }
         $least = $code->map('restrictions.currency_options')[$purchase->currency ?? ''] ?? null;
         if (is_int($limits['minimum_amount'] ?? null) && $purchase->amount !== null && (! is_array($least) || $purchase->amount < $least['minimum_amount'])) {
             throw $refuse('needs a larger amount');
         }
         if (($limits['first_time_transaction'] ?? false) === true && $this->hasPaid($purchase)) {
-            throw $refuse('is for the first payment of a customer');
+            throw StripeError::rule('This promotion code cannot be redeemed because the associated customer has prior transactions.', 'promotion_code');
         }
     }
 
     /**
-     * "First-time" means neither a payment nor an invoice that is not void. In Checkout even a draft and that of a trial
-     * count, checked in Stripe test mode on 2026-12-29.
+     * "First-time" means neither a payment nor an invoice that is not void, also a draft and that of a trial. Checked in Stripe test mode on 2026-12-29 and 2026-12-31.
      *
      * @link https://docs.stripe.com/billing/subscriptions/coupons#restrictions
      */
     private function hasPaid(Purchase $purchase): bool
     {
-        foreach ($purchase->isInCheckout ? $this->library->all('invoice', $purchase->account) : [] as $invoice) {
+        foreach ($this->library->all('invoice', $purchase->account) as $invoice) {
             if ($invoice instanceof Invoice && $invoice->customer->id === $purchase->customer && $invoice->status !== 'void') {
                 return true;
             }

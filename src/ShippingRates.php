@@ -117,11 +117,12 @@ final readonly class ShippingRates implements Endpoints
         return Library::named($given);
     }
 
-    public static function amount(Record $rate, string $currency): int
+    /** Null when it has none in this currency. */
+    public static function amount(Record $rate, string $currency): ?int
     {
-        $amount = self::options($rate->values)[$currency]['amount'] ?? 0;
+        $amount = self::options($rate->values)[$currency]['amount'] ?? null;
 
-        return is_int($amount) ? $amount : 0;
+        return is_int($amount) ? $amount : null;
     }
 
     /**
@@ -171,6 +172,9 @@ final readonly class ShippingRates implements Endpoints
     {
         $fixed = is_array($given['fixed_amount'] ?? null) ? $given['fixed_amount'] : throw StripeError::refusedValue('A shipping rate needs a fixed_amount.');
         $currency = self::currency($fixed);
+        if (is_int($fixed['amount'] ?? null) && $fixed['amount'] < 0) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::refusedValue('Invalid non-negative integer', 'fixed_amount[amount]');
+        }
         $own = [$currency => ['amount' => $fixed['amount'] ?? 0, 'tax_behavior' => $given['tax_behavior'] ?? 'unspecified']];
         $given['fixed_amount.currency_options'] = CurrencyOptions::added($fixed, $currency, $own, 'fixed_amount[currency_options]', 'amount');
         $given['fixed_amount'] = array_diff_key($fixed, ['currency_options' => 1]);

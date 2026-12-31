@@ -353,7 +353,7 @@ final class Checkout implements Deadlines, Endpoints
                 throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
             }
         }
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now(), isInCheckout: true));
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now()));
         $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
 
         return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
@@ -546,7 +546,7 @@ final class Checkout implements Deadlines, Endpoints
     /** The shipping counts for a minimum amount, and tax does not. Checked in Stripe test mode on 2026-12-29. */
     private function purchase(Record $session, Cart $cart): Purchase
     {
-        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, Clock::now(), isInCheckout: true);
+        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, Clock::now());
     }
 
     /** Somebody else can have used a coupon or a code since the session got it. Stripe then takes it off the page. Checked in Stripe test mode on 2026-12-29. */

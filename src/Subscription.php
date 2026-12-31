@@ -151,7 +151,7 @@ final class Subscription
     /** @var array{account_tax_ids: list<string>|null, custom_fields: list<array{name: string, value: string}>|null, description: string|null, footer: string|null} What its invoices say. */
     public array $invoiceSettings = ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null];
 
-    /** @var array{anchor: int|null, expires: int, trialEnd: int|null, with: list<string>}|null How it goes on once its latest invoice is paid, and what else then changes. */
+    /** @var array{anchor: int|null, expires: int, trialEnd: int|null, with: list<string>, items?: list<string>}|null How it goes on once its latest invoice is paid, and what else then changes. */
     public ?array $pendingUpdate = null;
 
     /** As it will be once the invoice for a change of its plan is paid. */
@@ -960,6 +960,26 @@ final class Subscription
         $this->goal = $this->pendingUpdate = null;
     }
 
+    /**
+     * The items that the update names, and at the end those that it takes away. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @return list<array<string, mixed>>|null
+     */
+    private function waitingItems(self $goal, ApiVersion $version): ?array
+    {
+        $named = $this->pendingUpdate['items'] ?? [];
+        $own = array_column($this->items, null, 'id');
+        $changed = array_filter($goal->items, fn (SubscriptionItem $item): bool => in_array($item->id, $named, true) || ! isset($own[$item->id])
+            || $own[$item->id]->price !== $item->price || $own[$item->id]->quantity !== $item->quantity);
+        $gone = array_diff(array_keys($own), array_column($goal->items, 'id'));
+        $all = [
+            ...array_map(fn (SubscriptionItem $item): array => ['created' => $goal->now()] + $item->toArray($goal, $version), array_values($changed)),
+            ...array_map(fn (string $id): array => ['id' => $id, 'object' => 'subscription_item', 'deleted' => true], array_values($gone)),
+        ];
+
+        return $all === [] ? null : $all;
+    }
+
     /** What it will be when the customer has paid, when the update that waits for that names this. */
     private function waiting(string $name): ?self
     {
@@ -1035,7 +1055,7 @@ final class Subscription
             'pending_update' => $this->pendingUpdate === null ? null : [
                 'billing_cycle_anchor' => $this->pendingUpdate['anchor'] === $this->anchor ? null : $this->pendingUpdate['anchor'],
                 'expires_at' => $this->pendingUpdate['expires'],
-                'subscription_items' => $this->goal === null ? null : array_map(fn (SubscriptionItem $item): array => ['created' => $this->goal->now()] + $item->toArray($this->goal, $version), $this->goal->items),
+                'subscription_items' => $this->goal === null ? null : $this->waitingItems($this->goal, $version),
                 'trial_end' => $this->pendingUpdate['trialEnd'],
                 'trial_from_plan' => null,
                 'cancel_at_period_end' => $this->waiting('cancel_at_period_end')?->cancelsAtPeriodEnd,

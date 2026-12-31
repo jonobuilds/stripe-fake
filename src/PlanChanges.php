@@ -646,7 +646,8 @@ final readonly class PlanChanges
         $goal->trialEnd = $change->endsTrial ? $now - 1 : $goal->trialEnd; // Checked in Stripe test mode on 2026-12-30.
         $subscription->restore($before);
         $subscription->goal = $goal;
-        $subscription->pendingUpdate = ['anchor' => $change->restarts || $change->endsTrial ? $goal->periodStart : null, 'expires' => min($now + self::TIME_TO_PAY, $subscription->periodEnd), 'trialEnd' => $change->endsTrial ? $goal->trialEnd : ($params->has('trial_end') ? $now : null), 'with' => array_values(array_filter(['cancel_at_period_end', 'discounts', 'metadata'], $params->has(...)))];
+        $subscription->pendingUpdate = ['anchor' => $change->restarts || $change->endsTrial ? $goal->periodStart : null, 'expires' => min($now + self::TIME_TO_PAY, $subscription->periodEnd), 'trialEnd' => $change->endsTrial ? $goal->trialEnd : ($params->has('trial_end') ? $now : null), 'with' => array_values(array_filter(['cancel_at_period_end', 'discounts', 'metadata'], $params->has(...))),
+            'items' => array_values(array_filter(array_map(fn (Parameters $item): ?string => $item->string('id'), $params->has('items') ? $params->each('items') : [])))];
         $subscription->latestInvoice = $invoice;
         $this->discounts->use($invoice);
         $needsCustomer = $invoice->payment?->status === 'requires_action';

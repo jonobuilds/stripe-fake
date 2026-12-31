@@ -55,6 +55,6 @@ final class DecimalQuantity
             return Rounding::nearest((float) $price->amount * ($price->transform['round'] === 'up' ? ceil($packages) : floor($packages)));
         }
 
-        return Rounding::nearest((float) $price->amount * (float) $quantity);
+        return Rounding::nearest(round((float) $price->amount * (float) $quantity, 6)); // Without the small errors of fractions.
     }
 }
