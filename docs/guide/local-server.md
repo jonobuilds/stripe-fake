@@ -78,6 +78,21 @@ To do the same by hand, use the [control panel](/guide/control-panel). The answe
 | `[["captured", "gbp"]]` | Answers with the money taken so far. |
 | `[["lastEvent", "invoice.paid"], ["signedWith", "whsec_test"]]` | Answers with the `payload` and `signature` of a webhook. |
 
+## Your own products and prices <Badge type="info" text="Since 0.16.0" /> {#your-own-products-and-prices}
+
+Copy your products and prices from a Stripe sandbox, and the price IDs in your application's settings work with the server. This needs a version of the npm package after 0.6.0. Only the first command needs the secret key of your sandbox:
+
+```bash
+read -rs STRIPE_SECRET_KEY && export STRIPE_SECRET_KEY
+npx stripe-fake copy-catalogue stripe-catalogue.json
+
+npx stripe-fake --catalogue=stripe-catalogue.json
+```
+
+Every key now begins with them, instead of an empty Stripe. To give them to one test only, send `[["hasCatalogue", "stripe-catalogue.json"]]` to `/_fake` with its key. The server looks for the file from the folder that it was started in.
+
+[Products, lists and search](/guide/products#your-own-products-and-prices) says what the file has, and how to write one yourself.
+
 ## Receiving webhooks <Badge type="info" text="Since 0.11.0" /> {#receiving-webhooks}
 
 The server sends webhooks to your application by itself, signed as Stripe signs them. This needs version 0.2.0 or later of the npm package and the Rust crate. Start it with the address of your application:

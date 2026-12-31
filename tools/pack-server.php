@@ -27,6 +27,8 @@ foreach (['src' => "{$root}/src", 'stripe-php' => "{$root}/vendor/stripe/stripe-
         $phar->addFile($file->getPathname(), $to.substr($file->getPathname(), strlen($from)));
     }
 }
+// Beside the classes, as in the package. copy-catalogue needs it to trust Stripe.
+$phar->addFile("{$root}/vendor/stripe/stripe-php/data/ca-certificates.crt", 'data/ca-certificates.crt');
 $phar->addFile("{$root}/LICENSE", 'LICENSE');
 $phar->addFile("{$root}/vendor/stripe/stripe-php/LICENSE", 'stripe-php/LICENSE');
 // Composer's own autoloader also loads the development tools, which are not packed.

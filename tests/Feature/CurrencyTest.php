@@ -60,8 +60,8 @@ it('refuses currency options as Stripe does', function (Closure $call, ?string $
     'a percentage' => [fn () => stripe()->coupons->create(['percent_off' => 5, 'currency_options' => ['eur' => ['amount_off' => 5]]]), 'currency_options'],
 ]);
 
-it('expands no tiers of one currency, which it does not model', function (): void {
-    expect(fn () => stripe()->prices->retrieve(priceInTwoCurrencies(), ['expand' => ['currency_options.eur.tiers']]))->toThrow(UnsupportedRequest::class, 'currency_options.eur.tiers');
+it('expands only the tiers of one currency', function (): void {
+    expect(fn () => stripe()->prices->retrieve(priceInTwoCurrencies(), ['expand' => ['currency_options.eur.unit_amount']]))->toThrow(UnsupportedRequest::class, 'currency_options.eur.unit_amount');
     StripeFake::finish();
 });
 

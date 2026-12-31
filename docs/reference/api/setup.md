@@ -279,6 +279,26 @@ public function locatesIpAddress(string $address, ?string $country, ?string $sta
 
 Without it, automatic tax by a public IP address stops the test. A private address, such as `10.0.0.1`, has no place, as at Stripe.
 
+### hasCatalogue() <Badge type="info" text="Since 0.16.0" /> {#has-catalogue}
+
+The `hasCatalogue` method gives your account the products and prices that you [copied from a Stripe sandbox](/guide/products#your-own-products-and-prices), with their real IDs. Call it before your code needs them:
+
+```php
+$stripe->hasCatalogue(__DIR__.'/stripe-catalogue.json');
+```
+
+```php [Signature]
+public function hasCatalogue(array|string $catalogue): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$catalogue` | The path of the file, or an array with `products`, `prices` and `meters`, each a list of objects as Stripe shows them. |
+
+No events are recorded for them, and the test can still choose its day with [`timeStartsAt()`](./later#time-starts-at).
+
+It **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception) when something is missing, such as the product of a price, or when the fake has one of the IDs already. Then nothing is added.
+
 ### hasRadarRule() <Badge type="info" text="Since 0.15.0" /> {#has-radar-rule}
 
 The `hasRadarRule` method adds a rule of [Stripe Radar](/guide/disputes#rules), as you wrote it in the Dashboard. It decides about every payment by card from now on:
