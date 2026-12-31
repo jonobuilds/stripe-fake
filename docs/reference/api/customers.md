@@ -39,7 +39,7 @@ $stripe->browser($payment->id)->pays('klarna'); // or by another method
 public function pays(?string $method = null): void
 ```
 
-`$method` is the name of a [test card](https://docs.stripe.com/testing#cards), or a [type that opens another page](/guide/payment-methods#all-the-types), such as `klarna`. When null, the customer pays with what the payment has, or else with a Visa card.
+`$method` is the name of a [test card](/guide/test-cards), or a [type that opens another page](/guide/payment-methods#all-the-types), such as `klarna`. When null, the customer pays with what the payment has, or else with a Visa card.
 
 ### browser()->declines() {#browser-declines}
 
@@ -399,7 +399,7 @@ public function completes(?string $card = 'pm_card_visa', array $details = []): 
 
 | Parameter | Meaning |
 | --- | --- |
-| `$card` | The name of a [test card](https://docs.stripe.com/testing#cards), or from 0.9.0 on a test account such as `pm_bacsDebit_success`, or a type that opens another page, such as `klarna`. The page has to offer it. Null when the page asks for none, such as for a free trial with `payment_method_collection=if_required`. From 0.14.0 also the ID of a card that the customer saved. |
+| `$card` | The name of a [test card](/guide/test-cards), or from 0.9.0 on a test account such as `pm_bacsDebit_success`, or a type that opens another page, such as `klarna`. The page has to offer it. Null when the page asks for none, such as for a free trial with `payment_method_collection=if_required`. From 0.14.0 also the ID of a card that the customer saved. |
 | `$details` | What the customer fills in, all optional. See below. |
 
 | Key of `$details` | Meaning |

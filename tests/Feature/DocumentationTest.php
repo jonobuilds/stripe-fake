@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\TestCards;
 use Stripe\StripeClient;
 
 /* VitePress shows a whole file, without an error, when the part that a page asks for is missing. */
@@ -66,4 +67,30 @@ it('calls only methods that exist, with arguments that they take', function () {
     }
 
     expect($found)->toBeGreaterThan(200);
+});
+
+it('lists every test card with its own numbers', function () {
+    $page = (string) file_get_contents(dirname(__DIR__, 2).'/docs/guide/test-cards.md');
+    [$supported, $unsupported] = explode('## Cards that are not supported', $page);
+    $cards = new ReflectionClass(TestCards::class);
+    $names = [...array_keys($cards->getConstant('CARDS')), ...array_keys(require dirname(__DIR__, 2).'/src/test-cards.php')];
+
+    foreach ($names as $name) {
+        expect($supported)->toContain("| `{$name}`");
+    }
+
+    preg_match_all('/^\|.*?`(pm_card_\w+)`.*$/m', $supported, $rows, PREG_SET_ORDER);
+    foreach ($rows as [$row, $name]) {
+        expect(TestCards::isKnown($name))->toBeTrue($name)
+            ->and(TestCards::fromToken('tok_'.substr($name, strlen('pm_card_'))))->toBe($name);
+        preg_match_all('/`(\d{14,19})`/', $row, $numbers);
+        foreach ($numbers[1] as $number) {
+            expect(TestCards::fromNumber($number))->toBe($name, $row);
+        }
+    }
+
+    preg_match_all('/`(\d{14,19}|tok_\w+)`/', explode('## Other test details', $unsupported)[0], $missing);
+    foreach (array_diff($missing[1], ['tok_chargeCustomerFail']) as $card) {
+        expect(TestCards::fromNumber($card) ?? TestCards::fromToken($card))->toBeNull($card);
+    }
 });

@@ -54,6 +54,13 @@ final class Calendar
         $this->goTo(self::after($this->clock->read(), $time));
     }
 
+    /** For a clock that nobody else moves. */
+    public function goUntil(int $time): void
+    {
+        $this->catchUp();
+        $this->goTo(max($time, $this->clock->read()));
+    }
+
     /** The moment that is a length of time later. */
     public static function after(int $from, string $time): int
     {

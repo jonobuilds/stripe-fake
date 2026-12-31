@@ -27,7 +27,7 @@ $dispute->isLost(); // or it stays with the customer
 
 ### Disputes from a test card
 
-Stripe's test cards for disputes work as well, such as `pm_card_createDispute`. Find the dispute of such a payment, then pass its ID to the `dispute` method:
+Stripe's [test cards for disputes](/guide/test-cards#cards-with-a-dispute) work as well, such as `pm_card_createDispute`. Find the dispute of such a payment, then pass its ID to the `dispute` method:
 
 ```php
 $id = $client->disputes->all()->data[0]->id;

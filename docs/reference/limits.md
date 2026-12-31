@@ -96,6 +96,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 ### Webhooks
 
 - Events in an API version before 2017-04-06. Stripe called payouts transfers then.
+- [Two separate events for the same change](https://docs.stripe.com/webhooks#handle-duplicate-events), which Stripe sends in some cases. `webhooksArrive('repeated')` sends the same event twice.
 
 ## Never compared with Stripe
 
