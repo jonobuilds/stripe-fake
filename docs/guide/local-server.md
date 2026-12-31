@@ -198,7 +198,7 @@ curl http://127.0.0.1:12111/v1/checkout/sessions -u sk_test_anything: \
     -d "line_items[0][price_data][product_data][name]=Tea"
 ```
 
-The pages take Stripe's [test cards](https://docs.stripe.com/testing#cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
+The pages take Stripe's [test cards](/guide/test-cards) with any future date and security code, and refuse every other number. `4242 4242 4242 4242` pays, `4000 0000 0000 9995` has insufficient funds, and `4000 0025 0000 3155` asks the customer to approve the payment. Under "Fill in a test card" you can choose one.
 
 ### What customers can do there <Badge type="info" text="Since 0.14.0" /> {#what-customers-can-do-there}
 
