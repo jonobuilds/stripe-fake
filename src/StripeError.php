@@ -451,10 +451,24 @@ final class StripeError extends Exception
         return ['type' => 'invalid_request_error', 'message' => 'Your account cannot currently make charges. To find out why charge creation is currently disabled, look for requirements which restrict the card_payments feature.'];
     }
 
-    /** Checked in Stripe test mode on 2026-12-29. */
-    public static function chargesDisabled(PaymentIntent|SetupIntent $intent, ApiVersion $version): self
+    /**
+     * A payment on behalf of an account that only gets transfers. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @return array{type: string, message: string}
+     */
+    public static function onlyTransfersError(): array
     {
-        return (new self(400, self::chargesDisabledError()))->about($intent, $version);
+        return ['type' => 'invalid_request_error', 'message' => 'You cannot create a charge with the `on_behalf_of` parameter set to a connected account with `transfers` but without the `card_payments` capability enabled.'];
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  array{type: string, message: string}|null  $error
+     */
+    public static function chargesDisabled(PaymentIntent|SetupIntent $intent, ApiVersion $version, ?array $error = null): self
+    {
+        return (new self(400, $error ?? self::chargesDisabledError()))->about($intent, $version);
     }
 
     /** Checked in Stripe test mode on 2026-12-29, for a transfer and for transfer_data. */

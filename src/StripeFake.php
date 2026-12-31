@@ -379,7 +379,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), new ExpiringSources($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts], $settings);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), new ExpiringSources($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts, $files], $settings);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,

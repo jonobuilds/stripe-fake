@@ -169,6 +169,10 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             if ($flow === self::PAYMENT && $method !== null && str_starts_with($method, 'pm_usBankAccount') && ! isset($given['customer'])) {
                 throw StripeError::rule('You must provide a Customer when passing in a PaymentMethod token in test mode.');
             }
+            $saved = $method === null ? null : $this->library->find('payment_method', $method, $request->account());
+            if ($saved instanceof PaymentMethod && $saved->customer !== null && $saved->customer !== ($given['customer'] ?? null)) {
+                throw StripeError::rule("The payment method {$saved->id} belongs to the customer {$saved->customer}.", 'destination_payment_method');
+            }
             [$details, $result] = $data === null ? $this->method((string) $method, $request->account(), $network, 'destination_payment_method') : $this->bank($data, $network);
         }
         $this->treasury->ensureFeature($account, $target === null ? "{$flow}s.{$network}" : 'intra_stripe_flows', 'outbound_flows');
@@ -188,6 +192,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         unset($given['destination_payment_method_data'], $given['destination_payment_method_options']);
         $out = $this->library->add(new Record("treasury.{$flow}", $id, $request->account(), [
             ...$given,
+            'currency' => 'usd',
             'cancelable' => $target === null,
             'destination_payment_method_details' => $details,
             'end_user_details' => $flow === self::PAYMENT ? $given['end_user_details'] ?? ['ip_address' => null, 'present' => false] : null,
@@ -300,11 +305,16 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/inbound_transfers');
         [$account] = $this->start($given, $request);
         $method = is_string($given['origin_payment_method'] ?? null) ? $given['origin_payment_method'] : '';
+        $saved = $this->library->find('payment_method', $method, $request->account());
+        if ($saved instanceof PaymentMethod && $saved->isUnverified()) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::rule('Only verified bank accounts can be used as a `payment_method`. Please create a new verified PaymentMethod and try again.', code: 'resource_missing');
+        }
         [$details, $result] = $this->method($method, $request->account(), 'ach', 'origin_payment_method');
         $this->treasury->ensureFeature($account, 'inbound_transfers.ach', 'inbound_flows');
         $id = Id::make(self::IDS[self::INBOUND]);
         $in = $this->library->add(new Record('treasury.inbound_transfer', $id, $request->account(), [
             ...$given,
+            'currency' => 'usd',
             'cancelable' => true,
             'hosted_regulatory_receipt_url' => self::receipt($id),
             'linked_flows' => ['received_debit' => null],
@@ -693,7 +703,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         if ($amount < 1) {
             throw StripeError::rule('You must provide an amount greater than 0.', 'amount');
         }
-        if (($given['currency'] ?? null) !== 'usd') {
+        if (strtolower(is_string($given['currency'] ?? null) ? $given['currency'] : '') !== 'usd') {
             throw StripeError::rule('Only usd is supported here.');
         }
 

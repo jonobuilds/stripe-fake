@@ -216,7 +216,7 @@ final readonly class RecordedRequest
     {
         $others = array_filter($this->headers, fn (string $name): bool => ! in_array(strtolower($name), ['stripe-context', 'stripe-account'], true), ARRAY_FILTER_USE_KEY);
 
-        return new self($this->method, $this->path, $this->params, $others + ($account === null ? [] : ['Stripe-Context' => $account]), $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads);
+        return new self($this->method, $this->path, $this->params, $others + ($account === null ? [] : ['Stripe-Context' => $account]), $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
     }
 
     /** @param  array<string, string>  $headers */

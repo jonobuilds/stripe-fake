@@ -367,7 +367,11 @@ final class FakeHttpClient implements ClientInterface, StreamingClientInterface
         $isOfOrganization = preg_match('/^Bearer (sk|rk)_org_/', (string) $request->header('Authorization')) === 1;
         $context = $request->header('Stripe-Context');
         if ($context === null) {
-            return ! $isOfOrganization ? $request : throw UnsupportedRequest::detail($request->method, $request->path, 'the key of an organization without the Stripe-Context header');
+            if (! $isOfOrganization) { // Your own account can name itself too. Checked in Stripe test mode on 2026-12-31.
+                return $request->account() === $this->accounts->ownId() ? $request->withContext(null) : $request;
+            }
+
+            throw UnsupportedRequest::detail($request->method, $request->path, 'the key of an organization without the Stripe-Context header');
         }
         $path = explode('/', $context);
         if ($isOfOrganization) {

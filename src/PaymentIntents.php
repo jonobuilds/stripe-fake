@@ -1074,10 +1074,10 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw StripeError::detachedBeforePayment($payment, $version);
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError(), $card);
+            $payment->fail($this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null), $card);
             $this->announce($payment);
 
-            throw StripeError::chargesDisabled($payment, $version);
+            throw StripeError::chargesDisabled($payment, $version, $this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null));
         }
         if ($card->isBlocked) {
             throw StripeError::unusableBankAccount()->about($payment, $version);
@@ -1380,7 +1380,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->lastAttempted = $payment;
         // A subscription is incomplete then, and its invoice open. Checked in Stripe test mode on 2026-12-29.
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError(), $card);
+            $payment->fail($this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null), $card);
 
             return;
         }
@@ -1478,7 +1478,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
             $this->lastAttempted = $payment;
-            $payment->fail(StripeError::chargesDisabledError(), $account);
+            $payment->fail($this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null), $account);
             $this->events->payment($payment);
 
             return;

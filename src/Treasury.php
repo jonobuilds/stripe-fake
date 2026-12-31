@@ -331,7 +331,6 @@ final readonly class Treasury implements Endpoints
         if ($isUsed && ! is_array($given['forwarding_settings'] ?? null) && $account->map('_forwards') === []) {
             throw StripeError::rule('You cannot close an account that has activity in the past '.self::QUIET.' days without providing forwarding_settings.');
         }
-        $this->forward($given, $account);
         if (array_filter(self::parts($account)) !== []) {
             throw StripeError::rule('The balance of a financial account has to be zero before you close it.');
         }
@@ -340,6 +339,7 @@ final readonly class Treasury implements Endpoints
                 throw StripeError::rule("The inbound transfer {$transfer->id} is still on its way.");
             }
         }
+        $this->forward($given, $account);
         $before = clone $account;
         $this->show($account, []);
         $account->values = [

@@ -391,3 +391,27 @@ it('takes a payout back from a financial account', function () {
     expect([$debit->amount, $debit->linked_flows->payout ?? null])->toBe([600, Version::isBefore('2023-10-16') ? null : $reversing])
         ->and(stripe()->treasury->financialAccounts->retrieve($account, [], $as)->balance->cash->usd)->toBe(0);
 });
+
+// Checked in Stripe test mode on 2026-12-31.
+it('takes money only from a bank account that was verified', function () {
+    $bank = stripe()->paymentMethods->create(['type' => 'us_bank_account', 'us_bank_account' => ['routing_number' => '110000000', 'account_number' => '000123456789', 'account_holder_type' => 'individual'], 'billing_details' => ['name' => 'Jenny Rosen']])->id;
+    $pull = fn (string $method) => stripe()->treasury->inboundTransfers->create(['amount' => 500, 'currency' => 'usd', 'financial_account' => vault(), 'origin_payment_method' => $method, 'description' => 'Savings']);
+
+    expect(fn () => $pull($bank))->toThrow(InvalidRequestException::class, 'Only verified bank accounts')
+        ->and($pull('pm_usBankAccount')->status)->toBe('processing');
+});
+
+it('pays only a bank account of the customer that it names', function () {
+    $customer = stripe()->customers->create()->id;
+    $bank = stripe()->paymentMethods->attach('pm_usBankAccount_success', ['customer' => $customer])->id;
+    $from = vault(1000);
+
+    expect(fn () => payFrom($from, 100, ['destination_payment_method' => $bank]))->toThrow(InvalidRequestException::class, 'belongs to the customer')
+        ->and(payFrom($from, 100, ['destination_payment_method' => $bank, 'customer' => $customer, 'currency' => 'USD'])->currency)->toBe('usd');
+});
+
+it('changes nothing when an account cannot close', function () {
+    $used = vault(100);
+    expect(fn () => stripe()->treasury->financialAccounts->close($used, ['forwarding_settings' => ['type' => 'financial_account', 'financial_account' => vault()]]))->toThrow(InvalidRequestException::class, 'has to be zero')
+        ->and(fn () => stripe()->treasury->financialAccounts->close($used))->toThrow(InvalidRequestException::class, 'activity in the past 75 days');
+})->skip(! Version::has('Treasury\FinancialAccount', 'close'), 'This version of stripe-php cannot close a financial account.');

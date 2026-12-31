@@ -35,6 +35,45 @@ final class Library
         unset($this->records[$record->kind][$record->id]);
     }
 
+    /** The balance settings of an account are made again from what the account says. */
+    public function forgetSettings(string $account): void
+    {
+        $settings = $this->record('balance_settings', 'balance_settings', $account);
+        if ($settings !== null) {
+            $this->forget($settings);
+        }
+    }
+
+    /**
+     * Changes an account and what belongs to it, or nothing at all when Stripe refuses the change.
+     *
+     * @param  Closure(): void  $change
+     */
+    public function whole(Record $account, Closure $change): void
+    {
+        $values = $account->values;
+        $kept = [];
+        foreach (['bank_account', 'capability', 'card', 'person'] as $kind) {
+            $kept[$kind] = array_map(fn (Record $record): array => [$record, $record->values], $this->records($kind, $account->id));
+        }
+        try {
+            $change();
+        } catch (StripeError $refusal) {
+            $account->values = $values;
+            foreach ($kept as $kind => $records) {
+                foreach (array_diff_key($this->records($kind, $account->id), $records) as $new) {
+                    $this->forget($new);
+                }
+                foreach ($records as [$record, $old]) {
+                    $record->values = $old;
+                    $this->add($record);
+                }
+            }
+
+            throw $refusal;
+        }
+    }
+
     public function record(string $kind, string $id, ?string $account): ?Record
     {
         $record = $this->records[$kind][$id] ?? null;

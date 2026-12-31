@@ -20,6 +20,9 @@ final readonly class ExternalAccounts implements Endpoints
 {
     private const PATH = '/v1/accounts/{id}/external_accounts';
 
+    /** Countries whose banks take Instant Payouts. */
+    private const WITH_INSTANT = ['AE', 'AT', 'AU', 'BE', 'CA', 'CY', 'DE', 'EE', 'ES', 'FI', 'FR', 'GB', 'GR', 'HR', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'MY', 'NL', 'NO', 'NZ', 'PT', 'SG', 'SI', 'SK', 'US'];
+
     /** Test tokens for bank accounts. https://docs.stripe.com/connect/testing */
     private const TOKENS = [
         'btok_us', 'btok_us_verified', 'btok_us_verified_noAccount', 'btok_us_verified_accountClosed', 'btok_us_verified_insufficientFunds',
@@ -118,7 +121,7 @@ final readonly class ExternalAccounts implements Endpoints
         }
         [$kind, $prefix] = isset($values['brand']) ? ['card', 'card'] : ['bank_account', 'ba'];
         $bank = $this->library->add(new Record($kind, Id::make($prefix), $account->id, [
-            'available_payout_methods' => ['standard'],
+            'available_payout_methods' => $kind === 'bank_account' ? self::methodsOf((string) (is_string($values['country'] ?? null) ? $values['country'] : '')) : ['standard'],
             ...$values,
             'account' => $account->id,
             'default_for_currency' => $isDefault,
@@ -232,6 +235,18 @@ final readonly class ExternalAccounts implements Endpoints
             str_starts_with($token, 'btok_us_verified') => ['available_payout_methods' => ['standard', 'instant']] + self::testBank(), // On 2026-12-30.
             default => self::testBank(),
         };
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-31 for the United States. The other countries come from Stripe's documentation.
+     *
+     * @link https://docs.stripe.com/payouts/instant-payouts
+     *
+     * @return list<string>
+     */
+    public static function methodsOf(string $country): array
+    {
+        return in_array($country, self::WITH_INSTANT, true) ? ['standard', 'instant'] : ['standard'];
     }
 
     /**

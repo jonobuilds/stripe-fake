@@ -52,7 +52,7 @@ final readonly class Transfers implements Endpoints
         }
         $charge = $this->source($text('source_transaction'), $request);
         $this->accounts->ensureExists($destination, 'destination', 'destination');
-        $currency = (string) $text('currency');
+        $currency = strtolower((string) $text('currency'));
         if ($charge === null) {
             $amount ?? throw StripeError::missingParameter('amount');
             $isCard = ($text('source_type') ?? 'card') === 'card';

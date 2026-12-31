@@ -16,7 +16,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
  *
  * @link https://docs.stripe.com/file-upload
  */
-final readonly class Files implements Endpoints
+final readonly class Files implements Deadlines, Endpoints
 {
     private const PATH = '/v1/files';
 
@@ -63,6 +63,21 @@ final readonly class Files implements Endpoints
                 called: 'file link',
             ))->routes(),
         ];
+    }
+
+    /** A link stops working when its time is over, which has no event. */
+    public function deadlines(): array
+    {
+        $deadlines = [];
+        foreach ($this->library->everywhere('file_link') as $link) {
+            if (! $link->is('expired') && is_int($link->values['expires_at'] ?? null)) {
+                $deadlines[] = [$link->values['expires_at'], function () use ($link): void {
+                    $link->values = ['expired' => true, 'url' => null] + $link->values;
+                }];
+            }
+        }
+
+        return $deadlines;
     }
 
     private function upload(RecordedRequest $request, ApiVersion $version): Response

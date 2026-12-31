@@ -23,6 +23,9 @@ final readonly class Payouts implements Deadlines, Endpoints
     /** How many seconds a payout to a test bank account that fails took in Stripe test mode on 2026-12-30, at most. */
     private const REFUSED_AFTER = 10;
 
+    /** Stripe pays these out without their last two digits. https://docs.stripe.com/currencies#special-cases */
+    private const HUNDREDS = ['huf', 'twd'];
+
     private const STATUSES = ['canceled', 'failed', 'in_transit', 'paid', 'pending'];
 
     public function __construct(private Library $library, private Events $events, private Balance $balance, private Treasury $treasury, private TreasuryFlows $flows) {}
@@ -55,16 +58,29 @@ final readonly class Payouts implements Deadlines, Endpoints
         }
         $account = $request->account();
         $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : '';
+        if (in_array($currency, self::HUNDREDS, true) && $amount % 100 !== 0) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::rule('Invalid amount. Payout amounts for currency '.strtoupper($currency).' must be evenly divisible by 100. See https://stripe.com/docs/currencies#special-cases for more information.');
+        }
+        $owner = $account === null ? null : $this->library->onAnyAccount('account', $account);
+        if ($owner !== null && ExternalAccounts::all($this->library, $account) === []) {
+            $this->bank(null, $currency, $account); // Only an account without any hears of that first. Checked in Stripe test mode on 2026-12-31.
+        }
         if (! isset($given['destination']) && $amount > $this->balance->in($currency, 'available', $account, $balance)) {
             throw StripeError::tooLittleBalance(); // Before it looks for a bank account. Checked in Stripe test mode on 2026-12-31.
         }
         $bank = $this->bank(is_string($given['destination'] ?? null) ? $given['destination'] : null, $currency, $account);
-        if (($given['method'] ?? null) === 'instant' && $bank->kind === 'card' && ! in_array('instant', $bank->map('available_payout_methods'), true)) {
-            throw StripeError::rule('This card takes no Instant Payouts.', code: 'instant_payouts_unsupported'); // Checked in Stripe test mode on 2026-12-30.
+        if (($given['method'] ?? null) === 'instant' && ! in_array('instant', $bank->map('available_payout_methods'), true)) {
+            throw StripeError::rule('This '.($bank->kind === 'card' ? 'card' : 'bank account').' takes no Instant Payouts.', code: 'instant_payouts_unsupported'); // Checked in Stripe test mode on 2026-12-30.
         }
         $isCard = ($given['source_type'] ?? 'card') === 'card';
         if ($amount > ($isCard ? $this->balance->in($currency, 'available', $account, $balance) : 0)) {
             throw StripeError::tooLittleBalance();
+        }
+        if ($owner !== null && ! $owner->is('payouts_enabled')) {
+            throw StripeError::rule('Payouts have been disabled on this account. Its requirements say why.', code: 'payouts_not_allowed');
+        }
+        if ($owner !== null && $bank->text('currency') !== $currency) { // Checked in Stripe test mode on 2026-12-31 for the account of a country that takes no such bank.
+            throw StripeError::rule("The bank account {$bank->id} is in {$bank->text('currency')}, so it gets no payouts in {$currency}.", 'destination');
         }
         $payout = $this->make($amount, $currency, $bank, $account, [
             ...$given,
@@ -84,6 +100,9 @@ final readonly class Payouts implements Deadlines, Endpoints
             $bank = $this->bank(null, $currency, $account);
         } catch (StripeError) {
             return; // The money stays until the account has a bank account for it.
+        }
+        if ($account !== null && ($bank->text('status') === 'errored' || $this->library->onAnyAccount('account', $account)?->is('payouts_enabled') === false)) {
+            return; // "Stripe will not continue to send scheduled payouts until the bank details are updated." You update those of your own account in the Dashboard.
         }
         if ($bank->text('status') === FinancialConnections::ENDED) {
             return; // "This account will need to be reverified to continue using it for money movement."
@@ -139,13 +158,13 @@ final readonly class Payouts implements Deadlines, Endpoints
             }
         }
         if ($account !== null && $this->library->onAnyAccount('account', $account) !== null) {
-            throw StripeError::rule("The account {$account} has no external account for {$currency}, so it cannot be paid out in it.");
+            throw StripeError::rule("Sorry, you don't have any external accounts in that currency ({$currency}).");
         }
 
         // Your own account got its bank account in the Dashboard, and so did a connected account that the test did not create.
         return $this->library->add(new Record('bank_account', Id::make('ba'), $account, [
             ...ExternalAccounts::testBank(currency: $currency),
-            'available_payout_methods' => ['standard'],
+            'available_payout_methods' => ['standard', 'instant'],
             'default_for_currency' => true,
         ]));
     }
