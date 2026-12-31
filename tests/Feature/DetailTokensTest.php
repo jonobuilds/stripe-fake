@@ -27,7 +27,7 @@ it('makes and changes an account with a token', function () {
 });
 
 it('makes a person with a token, which works once', function () {
-    $account = stripe()->accounts->create(['type' => 'custom', 'country' => 'US']);
+    $account = stripe()->accounts->create(['type' => 'custom', 'country' => 'US', 'capabilities' => ['transfers' => ['requested' => true]]]);
     $token = stripe()->tokens->create(['person' => ['first_name' => 'Grace', 'relationship' => ['owner' => true, 'percent_ownership' => 60]]]);
     $person = stripe()->accounts->createPerson($account->id, ['person_token' => $token->id]);
 

@@ -103,6 +103,7 @@ $stripe->requiresShippingAddress();                          // completes() then
 $stripe->disputePayment($paymentId, 'product_not_received')->isLost(); // or isWon()
 $stripe->warnOfFraud($paymentId);
 $stripe->subscriptionSchedule($scheduleId)->phaseEnds();
+$stripe->invoice($invoiceId)->becomesOverdue();               // or willBeDue() or isOverpaid(500). They return the event
 $stripe->connectedAccount($accountId)->finishesOnboarding(); // or needsInformation() or disconnects(). Also for accounts of /v2/core/accounts
 // Until then, payments on the account and transfers to it are refused, as at Stripe. connectAccount() makes one that is ready.
 // Stripe adds transfer and application_fee to a charge a moment after the payment. Read them in the webhook, not right after confirming.

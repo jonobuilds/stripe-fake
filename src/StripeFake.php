@@ -178,7 +178,7 @@ final class StripeFake
         $refunds = new Refunds($paymentIntents, $events, $balance, $connect, $disputes, $library, new CashRefunds($library, $vault, $events, $cash), $defaultLists);
         $credits = new Credits($library, $events, $vault);
         $usage = new Usage($events, $delays);
-        $meters = new Meters($library, $events, $billing, $usage, $delays);
+        $meters = new Meters($library, $events, $billing, $usage, $delays, new UsageAlerts($library, $events));
         $catalogue = new Catalogue($library, $usage);
         $entitlements = new Entitlements($library, $events, $catalogue, $billing);
         $revenue = new RecurringRevenue;
@@ -192,7 +192,7 @@ final class StripeFake
         $taxIds = new TaxIds($library, $vault, $events);
         $discounts = new Discounts($library, $events);
         $taxRates = new TaxRates($library, $tax, $accounts);
-        $planReader = new PlanReader($catalogue, $discounts, $taxRates);
+        $planReader = new PlanReader($catalogue, $discounts, $taxRates, $library);
         $periods = new Periods($catalogue);
         $planChanges = new PlanChanges($vault, $catalogue, $periods, $billing, $paymentIntents, $discounts, $events);
         $library->shelve('charge', fn (?string $account): array => $paymentIntents->charges($account) + $transfers->received($account));
@@ -221,7 +221,9 @@ final class StripeFake
         $requestFailures = new OutcomeQueue;
         $terms = new SubscriptionTerms($planReader, $accounts);
         $pauses = new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events, $planChanges, $discounts);
-        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates);
+        $shippingRates = new ShippingRates($library, $events);
+        $details = new InvoiceDetails($library, $accounts, $billing, $shippingRates);
+        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates, $details, $library, new BillingSchedules($catalogue, $planReader));
         $inside = new Inside;
         $taxAssociations = new TaxAssociations($library, $inside, $tax);
         $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing, $taxAssociations): void {
@@ -231,11 +233,10 @@ final class StripeFake
         };
         $events->afterRefund = $taxAssociations->followRefund(...);
         $basketReader = new BasketReader($library, $catalogue);
-        $shippingRates = new ShippingRates($library, $events);
         $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates, $offers);
-        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates);
-        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue);
-        $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses);
+        $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates, $accounts);
+        $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue, new EarlyInvoices($vault, $catalogue, $billing, $planChanges, $discounts, $events));
+        $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses, new PhaseShares($accounts));
         $invoiceItems = new InvoiceItems($vault, $catalogue, $billing, $planReader, $events, $discounts, $taxRates);
         $moneyObjects = new MoneyObjects($library, $thinEvents);
         $money = new MoneyAccounts($moneyObjects);
@@ -259,13 +260,14 @@ final class StripeFake
         $paymentRecords = new PaymentRecords($library, $paymentIntents, $billing);
         $library->shelve(PaymentRecords::RECORD, $paymentRecords->records(...));
         $library->shelve(PaymentRecords::ATTEMPT, $paymentRecords->allAttempts(...));
-        $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts, $paymentRecords);
+        $invoices = new Invoices($vault, $billing, $paymentIntents, $planReader, $events, $discounts, $taxRates, $accounts, $details, $paymentRecords);
+        $timePassing->ofInvoices = $invoices->withClock(...);
         $quotes = new Quotes($library, $vault, $billing, $subscriptions, $schedules, $basketReader, $discounts, $events, $accounts, $taxRates);
         $sources = new CustomerSources($vault, $events, $billing);
         $endpoints = [
             $paymentIntents,
             $refunds,
-            $customers = new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits, $sources),
+            $customers = new Customers($vault, $events, $billing, $discounts, $library, $taxIds, $cash, $tax, $credits, $details, $sources),
             $sources,
             $taxIds,
             new EventEndpoints($library, $events),
@@ -306,6 +308,8 @@ final class StripeFake
             $setupIntents,
             new Products($catalogue, $events),
             new Prices($catalogue, $events),
+            new TrialOffers($library, $catalogue, $events),
+            new FeedbackOptions($library, $events),
             $subscriptions,
             new SubscriptionItems($billing, $planReader, $planChanges, $discounts),
             $invoices,
@@ -328,7 +332,7 @@ final class StripeFake
             new CountrySpecs,
             $paymentRecords,
             new Settings($library, $events, $offers),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $events),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $invoiceItems, $details, $accounts, $events),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -355,7 +359,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts]);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,
@@ -1065,6 +1069,18 @@ final class StripeFake
         $reason ??= PaymentTypes::isDebit($charge->type()) ? TestBankAccounts::disputedFor($charge->type()) : 'fraudulent';
 
         return new DisputeTimes($this->disputes, $this->disputes->open($charge, $reason, $isInquiry)->id);
+    }
+
+    /**
+     * When Stripe tells you about an invoice, such as that it is overdue. The settings of your account choose that time, so your test does.
+     *
+     * @link https://docs.stripe.com/invoicing/automations
+     */
+    public function invoice(string $id): InvoiceTimes
+    {
+        $this->catchUp();
+
+        return new InvoiceTimes($this->billing, $this->events, $this->billing->allInvoices()[$id] ?? throw new StripeFakeException("There is no invoice '{$id}' in this test. Create it through stripe-php first."));
     }
 
     /** What the bank decides about a dispute. */

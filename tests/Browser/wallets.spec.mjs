@@ -359,7 +359,7 @@ test('keeps what a seller types in a token', async ({page, app, fake}) => {
         const other = await stripe.createToken('person', {first_name: 'Ada', dob: {day: 10, month: 12, year: 1985}, relationship: {representative: true}});
         return [one.token?.id ?? one.error.message, other.token?.id ?? other.error.message];
     `, {});
-    const made = await fake.post('accounts', {type: 'custom', country: 'US', account_token: account});
+    const made = await fake.post('accounts', {type: 'custom', country: 'US', capabilities: {transfers: {requested: true}}, account_token: account});
     expect(made).toMatchObject({business_type: 'company', company: {name: 'Pots'}});
     expect(await fake.post(`accounts/${made.id}/persons`, {person_token: person})).toMatchObject({first_name: 'Ada', dob: {year: 1985}});
 });

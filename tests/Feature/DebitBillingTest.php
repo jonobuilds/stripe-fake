@@ -52,7 +52,7 @@ it('begins a subscription before the money of a direct debit is there', function
         ->and($sent)->not->toContain('invoice.payment_failed')->not->toContain('invoice.paid');
 
     $later = listenTo(fn () => $this->fake->lastPayment()->settles());
-    expect($later)->toBe(['payment_intent.succeeded', 'charge.succeeded', 'invoice.updated', 'invoice.paid', 'invoice.payment_succeeded'])
+    expect($later)->toBe(['payment_intent.succeeded', 'charge.succeeded', 'invoice.updated', ...PAID])
         ->and(newestInvoice($customer)->status)->toBe('paid')
         ->and($this->fake->captured('gbp'))->toBe(1000);
 });

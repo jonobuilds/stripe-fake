@@ -76,10 +76,6 @@ final class Billing
     public function addInvoice(Invoice $invoice): void
     {
         $this->invoices[$invoice->id] = $invoice;
-        // Checked in Stripe test mode on 2026-12-30, where an empty footer in the request made no difference.
-        $invoice->customFields ??= $invoice->customer->customFields;
-        $invoice->footer ??= $invoice->customer->footer;
-        $invoice->rendering ??= $invoice->customer->rendering;
     }
 
     public function addItem(InvoiceItem $item): void
@@ -191,12 +187,12 @@ final class Billing
      * @link https://docs.stripe.com/billing/customer/balance
      * @link https://docs.stripe.com/api/customer_balance_transactions/object#customer_balance_transaction_object-type
      */
-    public function applyBalance(Invoice $invoice): void
+    public function applyBalance(Invoice $invoice, bool $endsDebt = false): void
     {
         $left = $invoice->carriedOver();
         $used = $invoice->balanceChange() - $left;
         if ($left === 0 || $invoice->reason === 'manual' || $invoice->subscription?->isClassic() !== false) {
-            $this->moveBalance($invoice, ['applied_to_invoice' => $used, 'invoice_too_small' => $left]);
+            $this->moveBalance($invoice, ['applied_to_invoice' => $used, 'invoice_too_small' => $left], endsDebt: $endsDebt);
 
             return;
         }
@@ -208,10 +204,22 @@ final class Billing
         }
     }
 
-    /** @param  array<'applied_to_invoice'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
-    private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false): void
+    /** @link https://docs.stripe.com/invoicing/partial-payments#prevent-invoice-overpayment */
+    public function overpay(Invoice $invoice, int $amount): WebhookEvent
+    {
+        $this->moveBalance($invoice, ['invoice_overpaid' => -$amount]);
+        $before = clone $invoice;
+        $invoice->overpaid += $amount;
+        $this->events->changed('invoice.updated', $before, $invoice);
+
+        return $this->events->record('invoice.overpaid', $invoice);
+    }
+
+    /** @param  array<'applied_to_invoice'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
+    private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false, bool $endsDebt = false): void
     {
         $before = clone $invoice->customer;
+        $invoice->customer->isDelinquent = $invoice->customer->isDelinquent && ! $endsDebt;
         foreach (array_filter($amounts) as $type => $amount) {
             $invoice->customer->addToBalance($amount, $invoice->currency, $type, $invoice);
         }
@@ -251,6 +259,23 @@ final class Billing
     public function subscriptions(?string $account): array
     {
         return array_filter($this->subscriptions, fn (Subscription $subscription): bool => $subscription->account === $account);
+    }
+
+    /**
+     * The subscription of the customer whose period ends first. Another invoice shows its period too. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/object#invoice_object-period_end
+     */
+    public function nextToRenew(Customer $customer): ?Subscription
+    {
+        $next = null;
+        foreach ($this->subscriptions($customer->account) as $subscription) {
+            if ($subscription->customer === $customer->id && ! $subscription->hasEnded() && ($next === null || $subscription->periodEnd < $next->periodEnd)) {
+                $next = $subscription;
+            }
+        }
+
+        return $next;
     }
 
     /** @return array<string, Invoice> By ID, oldest first. */

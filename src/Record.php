@@ -83,10 +83,13 @@ final class Record
                 default => [],
             }) : $number, $shown['account_numbers']);
         }
+        if ($this->kind === 'account' && $version->isBefore(ApiVersion::September2026) && is_array($settings = $shown['settings'] ?? null) && isset($settings['sepa_debit_payments'])) {
+            $shown['settings'] = array_replace($settings, ['sepa_debit_payments' => (object) []]); // Without the creditor_id. Checked in Stripe test mode on 2026-12-31.
+        }
         if (($shown['metadata'] ?? null) === []) {
             $shown['metadata'] = (object) [];
         }
 
-        return array_intersect_key(['id' => $this->id, 'object' => $this->kind], $shown) + $shown;
+        return array_replace(array_intersect_key(['id' => $this->id, 'object' => $this->kind], $shown), $shown);
     }
 }

@@ -45,14 +45,14 @@ final readonly class ConnectTerms
             $isCleared ? null : $number($given, 'amount', $current->amount),
         );
         if ($terms->destination !== null && $terms->destination !== $current->destination) {
-            $accounts->ensureExists($terms->destination, 'destination', 'transfer_data[destination]');
+            $accounts->ensureExists($terms->destination, 'destination', $given->name('destination'));
         }
         if ($terms->destination !== null && $terms->destination === $account) {
             // Checked in Stripe test mode on 2026-12-29, for a payment, an invoice and Checkout.
             throw StripeError::rule('An account cannot pass a payment on to itself.', $given->name('destination'));
         }
         if ($terms->onBehalfOf !== null && $terms->onBehalfOf !== $current->onBehalfOf) {
-            $accounts->ensureExists($terms->onBehalfOf, 'on_behalf_of', 'on_behalf_of');
+            $accounts->ensureExists($terms->onBehalfOf, 'on_behalf_of', $params->name('on_behalf_of'));
         }
         if ($terms->fee !== null && $terms->destination === null && $account === null) {
             throw StripeError::rule('application_fee_amount needs a connected account: send transfer_data[destination], or make the request for the account with Stripe-Account.', 'application_fee_amount', 'parameter_missing');
@@ -66,6 +66,58 @@ final readonly class ConnectTerms
         }
 
         return $terms;
+    }
+
+    /**
+     * An invoice names fewer codes than a payment does, and nothing takes its fee away. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/create#create_invoice-application_fee_amount
+     */
+    public static function ofInvoice(Parameters $params, Accounts $accounts, ?string $account, self $current): self
+    {
+        $fee = $params->string('application_fee_amount');
+        if ($fee !== null && str_starts_with($fee, '-')) {
+            throw StripeError::refusedValue('application_fee_amount cannot be less than 0.', 'application_fee_amount');
+        }
+        if ($params->has('application_fee_amount') && $params->isEmpty('application_fee_amount')) {
+            throw StripeError::rule('application_fee_amount needs a number. An invoice keeps its fee.', 'application_fee_amount', 'parameter_invalid_integer');
+        }
+        $given = $params->nested('transfer_data', ['amount', 'destination']);
+        $isPassedOn = ($given->notEmpty('destination') ?? $current->destination) !== null && ! $params->isEmpty('transfer_data');
+        if ($fee !== null && $account === null && ! $isPassedOn) {
+            throw StripeError::rule('application_fee_amount needs a connected account: send transfer_data[destination], or make the request for the account with Stripe-Account.', 'application_fee_amount');
+        }
+        if (($fee ?? $current->fee) !== null && $isPassedOn && ($given->notEmpty('amount') ?? $current->amount) !== null) {
+            throw StripeError::rule('An invoice takes application_fee_amount or transfer_data[amount], not both.');
+        }
+
+        return self::read($params, $accounts, $account, $current);
+    }
+
+    /**
+     * Who sends the invoice: the account that it is made on behalf of, unless the request says otherwise. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/invoicing/connect#on-behalf-of
+     *
+     * @return array{type: string, account?: string}
+     */
+    public static function issuer(?string $onBehalfOf): array
+    {
+        return $onBehalfOf === null ? ['type' => 'self'] : ['account' => $onBehalfOf, 'type' => 'account'];
+    }
+
+    /**
+     * The account that sends the invoice has to be the one that owes the tax. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/tax/tax-for-platforms
+     *
+     * @param  array{type: string, account?: string}  $issuer
+     */
+    public static function ensureOwesTax(array $issuer, ?AutomaticTax $tax): void
+    {
+        if ($tax !== null && ! $tax->isOwedBy($issuer['account'] ?? null)) {
+            throw StripeError::rule('The account in automatic_tax[liability] has to be the one that sends the invoice. Name the same account in on_behalf_of.');
+        }
     }
 
     /**

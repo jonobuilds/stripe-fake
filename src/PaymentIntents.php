@@ -1234,6 +1234,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     public function charge(PaymentIntent $payment, bool $isOffSession, ?string $returnUrl, Parameters $params, bool $isByStripe = false, bool $isWaiting = false): bool
     {
         $card = $this->cardFor($payment);
+        $payment->isInEurope = Accounts::isInEurope($this->connect->accounts->countryOf($payment->account));
         if ($this->stopsAtSource($payment, $card, $isByStripe)) {
             return false;
         }

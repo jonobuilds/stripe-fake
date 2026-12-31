@@ -9,19 +9,26 @@ use Closure;
 /**
  * Cards that an application gives to people: the people, the cards, their designs, their delivery and their use in a digital wallet.
  *
- * This follows Stripe's documentation. It was never compared with Stripe test mode, which needs an account with Issuing.
+ * Cardholders were compared with an account in the US on 2026-12-31. The rest follows Stripe's documentation, because Stripe made no cards for that account.
  *
  * @internal
  *
  * @link https://docs.stripe.com/issuing
  */
-final readonly class Issuing implements Endpoints
+final readonly class Issuing implements Deadlines, Endpoints
 {
     public const CARD = 'issuing.card';
 
     private const HOLDER = 'issuing.cardholder';
 
-    private const NEEDED = ['individual.first_name', 'individual.last_name', 'individual.card_issuing.user_terms_acceptance.date', 'individual.card_issuing.user_terms_acceptance.ip'];
+    private const NEEDED = ['individual.card_issuing.user_terms_acceptance.ip', 'individual.card_issuing.user_terms_acceptance.date', 'individual.first_name', 'individual.last_name'];
+
+    /** How many seconds Stripe took to review a new cardholder in test mode on 2026-12-31, about. */
+    private const REVIEWS_FOR = 4;
+
+    private const LISTS = [
+        'allowed_card_presences', 'allowed_categories', 'allowed_merchant_countries', 'blocked_card_presences', 'blocked_categories', 'blocked_merchant_countries',
+    ];
 
     private const DESIGN = 'issuing.personalization_design';
 
@@ -153,9 +160,11 @@ final readonly class Issuing implements Endpoints
         }
 
         return [
+            'preferred_locales' => [],
             ...$this->checkHolder($given),
-            'requirements' => self::requirements($this->rules->checksCardholders ? $this->missing($given) : []),
-            'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], [], []),
+            'requirements' => $this->rules->checksCardholders ? ['disabled_reason' => 'under_review', 'past_due' => $this->missing($given)] : self::requirements([]),
+            'spending_controls' => self::controls(self::given($given, 'spending_controls'), array_fill_keys(self::LISTS, []), []),
+            '_isNew' => $this->rules->checksCardholders,
             'status' => $given['status'] ?? 'active',
             'type' => $given['type'] ?? 'individual',
         ];
@@ -169,14 +178,17 @@ final readonly class Issuing implements Endpoints
      */
     private function changeHolder(array $given, Record $holder): array
     {
-        $values = Input::merge($holder->values, $this->checkHolder($given));
+        $values = Input::merge($holder->values, $this->checkHolder($given, $holder));
         $needed = $holder->map('requirements')['past_due'] ?? [];
         $missing = array_values(array_filter(is_array($needed) ? $needed : [], fn (mixed $field): bool => is_string($field) && ! self::isGiven($given, $field)));
         if ($missing !== $needed) {
             $values['requirements'] = self::requirements($missing);
+            if ($missing === [] && $holder->is('_isNew')) {
+                $values['requirements']['disabled_reason'] = 'under_review';
+            }
         }
 
-        return [...$values, 'spending_controls' => self::controls(is_array($given['spending_controls'] ?? null) ? $given['spending_controls'] : [], $holder->map('spending_controls'), [])];
+        return [...$values, 'spending_controls' => self::controls(self::given($given, 'spending_controls'), $holder->map('spending_controls'), [])];
     }
 
     /**
@@ -201,6 +213,33 @@ final readonly class Issuing implements Endpoints
         return ($given['type'] ?? 'individual') === 'individual' ? array_values(array_filter(self::NEEDED, fn (string $field): bool => ! self::isGiven($given, $field))) : [];
     }
 
+    /** Whether Stripe has not looked at the cardholder for the first time yet. */
+    public static function isNew(Record $holder): bool
+    {
+        return $holder->is('_isNew');
+    }
+
+    /** Stripe looks at each new cardholder. */
+    public function deadlines(): array
+    {
+        $deadlines = [];
+        foreach ($this->library->everywhere(self::HOLDER) as $holder) {
+            if ($holder->is('_isNew')) {
+                $deadlines[] = [$holder->created + self::REVIEWS_FOR, function () use ($holder): void {
+                    $before = clone $holder;
+                    $missing = $holder->map('requirements')['past_due'] ?? [];
+                    $holder->values['_isNew'] = false;
+                    $holder->values['requirements'] = self::requirements(array_values(array_filter(is_array($missing) ? $missing : [], is_string(...))));
+                    if ($holder->values['requirements'] !== $before->values['requirements']) {
+                        $this->events->afterwards(fn () => $this->events->changed('issuing_cardholder.updated', $before, $holder));
+                    }
+                }];
+            }
+        }
+
+        return $deadlines;
+    }
+
     /** "Past-due requirements block card activation." @link https://docs.stripe.com/issuing/cards/physical/issue-cards#activate-the-card */
     private function ensureComplete(mixed $holder): void
     {
@@ -216,6 +255,9 @@ final readonly class Issuing implements Endpoints
      */
     private static function isGiven(array $given, string $field): bool
     {
+        if (str_contains($field, 'user_terms_acceptance')) { // Stripe is content with either of the two.
+            $field = 'individual.card_issuing.user_terms_acceptance';
+        }
         $value = $given;
         foreach (explode('.', $field === 'individual.verification.document' ? "{$field}.front" : $field) as $part) {
             $value = is_array($value) ? $value[$part] ?? null : null;
@@ -234,6 +276,7 @@ final readonly class Issuing implements Endpoints
     {
         $before = clone $holder;
         $holder->values['requirements'] = ['disabled_reason' => $reason, 'past_due' => $fields];
+        $holder->values['_isNew'] = false;
         $this->events->afterwards(fn () => $this->events->changed('issuing_cardholder.updated', $before, $holder));
 
         return $this->events->last('issuing_cardholder.updated');
@@ -243,17 +286,101 @@ final readonly class Issuing implements Endpoints
      * @param  array<string, mixed>  $given
      * @return array<string, mixed>
      */
-    private function checkHolder(array $given): array
+    private function checkHolder(array $given, ?Record $holder = null): array
     {
         $email = $given['email'] ?? null;
         if (is_string($email) && filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
             throw StripeError::invalidEmail($email, 'email');
+        }
+        $name = $given['name'] ?? null;
+        if (is_string($name) && preg_match('/\d/', $name) === 1) {
+            throw StripeError::rule("The 'name' field must not contain special characters or numbers.", 'name');
+        }
+        $phone = $given['phone_number'] ?? null;
+        if (is_string($phone) && strlen((string) preg_replace('/\D/', '', $phone)) < 8) {
+            throw StripeError::rule("\"{$phone}\" is an invalid phone number. Enter a complete phone number.", 'phone_number');
+        }
+        $type = $given['type'] ?? $holder?->text('type') ?? 'individual';
+        if ($type === 'individual' && isset($given['company'])) {
+            throw StripeError::rule('Cardholder of type `individual` can only accept additional information of type `individual`.');
+        }
+        if ($type === 'company' && isset($given['individual'])) {
+            throw StripeError::rule('Cardholder of type `company` can only accept additional information of type `company`.');
+        }
+        $address = self::given(self::given($given, 'billing'), 'address');
+        if ($address !== []) {
+            $given['billing'] = ['address' => [...array_fill_keys(['line2', 'state'], null), ...self::address($address)]];
+        }
+        if (is_array($given['individual'] ?? null)) {
+            $given['individual'] = $this->person($given['individual'], $holder?->map('individual') ?? []);
         }
         if (is_array($given['company'] ?? null)) { // Stripe never shows the number itself.
             $given['company'] = ['tax_id_provided' => isset($given['company']['tax_id'])];
         }
 
         return $given;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $address
+     * @return array<array-key, mixed>
+     */
+    private static function address(array $address): array
+    {
+        $country = $address['country'] ?? null;
+        if (is_string($country) && ! Countries::has($country)) {
+            throw StripeError::refusedCountry($country, 'billing[address][country]');
+        }
+        if ($country === 'US') { // Stripe answers with the code.
+            $address['state'] = Tax::stateCode(is_string($address['state'] ?? null) ? $address['state'] : '') ?? throw StripeError::rule('Invalid US state or province', 'billing[address]');
+        }
+
+        return $address;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @param  array<array-key, mixed>  $before
+     * @return array<array-key, mixed>
+     */
+    private function person(array $given, array $before): array
+    {
+        if (is_array($birth = $given['dob'] ?? null)) {
+            [$day, $month, $year] = array_map(fn (string $part): int => is_int($birth[$part] ?? null) ? $birth[$part] : 0, ['day', 'month', 'year']);
+            if (! checkdate($month, $day, $year)) {
+                throw StripeError::rule('Not a valid day', 'individual[dob][day]');
+            }
+            if (sprintf('%04d-%02d-%02d', $year, $month, $day) > gmdate('Y-m-d', (int) strtotime('-13 years', Clock::now()))) {
+                throw StripeError::rule('Must be at least 13 years of age to use Stripe', 'year');
+            }
+        }
+        $terms = self::given(self::given($given, 'card_issuing'), 'user_terms_acceptance');
+        $files = self::given(self::given($given, 'verification'), 'document');
+        foreach ($files as $side => $file) {
+            if (is_string($file) && $this->library->onAnyAccount('file', $file) === null) {
+                throw StripeError::noSuch(400, 'file upload', $file, "individual[verification][document][{$side}]");
+            }
+        }
+        if ($terms !== []) {
+            $given['card_issuing'] = ['user_terms_acceptance' => [...array_fill_keys(['date', 'ip', 'user_agent'], null), ...$terms]];
+        }
+        if ($files !== []) {
+            $given['verification'] = ['document' => [...array_fill_keys(['back', 'front'], null), ...$files]];
+        }
+
+        return [
+            'card_issuing' => ['user_terms_acceptance' => null], 'dob' => null, 'first_name' => null, 'last_name' => null,
+            'verification' => ['document' => ['back' => null, 'front' => null]], ...$before, ...$given,
+        ];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>
+     */
+    private static function given(array $given, string $name): array
+    {
+        return is_array($given[$name] ?? null) ? $given[$name] : [];
     }
 
     /**
@@ -484,12 +611,20 @@ final readonly class Issuing implements Endpoints
         $values = [...$before, ...$given];
         $values['spending_limits'] ??= $limits;
         $values['spending_limits_currency'] = $currency ?? $values['spending_limits_currency'] ?? null;
-        if (is_array($values['spending_limits'])) {
-            $values['spending_limits'] = array_map(fn (mixed $limit): array => ['categories' => [], ...(is_array($limit) ? $limit : [])], $values['spending_limits']);
+        $all = is_array($values['spending_limits']) ? $values['spending_limits'] : [];
+        foreach (array_values($all) as $at => $limit) {
+            if (is_array($limit) && is_int($limit['amount'] ?? null) && $limit['amount'] < 1) {
+                throw StripeError::rule('This value must be greater than or equal to 1.', "spending_controls[spending_limits][{$at}][amount]", 'parameter_invalid_integer');
+            }
         }
+        if ($all !== []) {
+            $values['spending_limits_currency'] ??= 'usd';
+        }
+        $values['spending_limits'] = array_map(fn (mixed $limit): array => ['categories' => [], ...(is_array($limit) ? $limit : [])], $all);
         foreach (['categories', 'merchant_countries', 'card_presences'] as $what) {
+            [$allowed, $blocked] = ["authorization_controls[allowed_{$what}]", "authorization_controls[blocked_{$what}]"]; // Stripe uses an old name.
             if (($given["allowed_{$what}"] ?? []) !== [] && ($given["blocked_{$what}"] ?? []) !== []) {
-                throw StripeError::rule("Send either allowed_{$what} or blocked_{$what}, not both.", "spending_controls[blocked_{$what}]");
+                throw StripeError::rule("You may only specify one of these parameters: {$allowed}, {$blocked}.", $allowed);
             }
         }
 

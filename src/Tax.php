@@ -75,6 +75,15 @@ final class Tax implements Endpoints
 
     public function __construct(private readonly Library $library, private readonly Events $events, private readonly Vault $vault, private readonly Catalogue $catalogue) {}
 
+    /** The code of a state or a territory of the United States, given that code or the name of a state. */
+    public static function stateCode(string $state): ?string
+    {
+        $code = strtoupper($state);
+        $isKnown = isset(self::STATES[$code]) || in_array($code, ['AA', 'AE', 'AP', 'AS', 'FM', 'GU', 'MH', 'MP', 'PR', 'PW', 'VI'], true);
+
+        return $isKnown ? $code : (array_flip(array_map(strtolower(...), self::STATES))[strtolower($state)] ?? null);
+    }
+
     /** @param  list<array{level: string, name: string, percentage: float}>|null  $parts  Who gets it. Null when the test gave one percentage for all of them. */
     public function charge(float $percentage, string $type, ?string $country = null, ?string $state = null, ?string $city = null, ?string $code = null, ?array $parts = null): void
     {

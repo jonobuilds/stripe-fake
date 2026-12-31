@@ -143,7 +143,7 @@ it('leaves no English in the customer portal', function () {
 
 it('leaves no English on the pages for sellers', function () {
     $server = new Server;
-    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['transfers' => ['requested' => 'true']]]);
+    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['card_payments' => ['requested' => 'true'], 'transfers' => ['requested' => 'true']]]);
     $address = stripeApi($server, 'POST', '/v1/account_links', ['account' => $account->id, 'type' => 'account_onboarding', 'return_url' => 'https://shop.test', 'refresh_url' => 'https://shop.test'])->url;
     $components = array_fill_keys(['balances', 'documents', 'payouts', 'payments'], ['enabled' => 'true']);
     $secret = stripeApi($server, 'POST', '/v1/account_sessions', ['account' => $account->id, 'components' => $components])->client_secret;
@@ -179,7 +179,7 @@ it('gives the script for card forms its texts in every language', function () {
 
 it('speaks to a seller in the language that the page of the platform names, or in that of the browser', function () {
     $server = new Server;
-    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['transfers' => ['requested' => 'true']]]);
+    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['card_payments' => ['requested' => 'true'], 'transfers' => ['requested' => 'true']]]);
     $components = array_fill_keys(['account_onboarding', 'notification_banner', 'payouts', 'tax_registrations'], ['enabled' => 'true']);
     $secret = stripeApi($server, 'POST', '/v1/account_sessions', ['account' => $account->id, 'components' => $components])->client_secret;
     $open = fn (string $component, string $query, string $browser = 'nl'): string => browseIn($server, $browser, "/connect/{$secret}/{$component}{$query}")->body;
@@ -203,7 +203,7 @@ it('speaks to a seller in the language that the page of the platform names, or i
 
 it('speaks to the owner of an account behind a login link and an account link', function () {
     $server = new Server;
-    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['transfers' => ['requested' => 'true']]]);
+    $account = stripeApi($server, 'POST', '/v1/accounts', ['type' => 'express', 'country' => 'GB', 'capabilities' => ['card_payments' => ['requested' => 'true'], 'transfers' => ['requested' => 'true']]]);
     $link = stripeApi($server, 'POST', '/v1/account_links', ['account' => $account->id, 'type' => 'account_onboarding', 'return_url' => 'https://shop.test', 'refresh_url' => 'https://shop.test']);
 
     expect(browseIn($server, 'sv', $link->url)->body)->toContain('<html lang="sv">')->toContain('Konfigurera ditt konto');

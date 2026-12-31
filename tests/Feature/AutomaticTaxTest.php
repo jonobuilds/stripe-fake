@@ -269,11 +269,11 @@ it('credits the tax of a line', function () {
     expect($note->total)->toBe(600)->and($note->subtotal)->toBe(500);
 });
 
-// https://docs.stripe.com/tax/tax-for-platforms The refusals were checked in Stripe test mode on 2026-12-30. No connected account was ready there to owe a tax.
+// https://docs.stripe.com/tax/tax-for-platforms Checked in Stripe test mode on 2026-12-30.
 it('lets a connected account owe the tax', function () {
     $account = 'acct_shop';
     $this->fake->connectAccount($account, 'GB');
-    $owed = fn (array $liability): array => ['automatic_tax' => ['enabled' => true, 'liability' => $liability]];
+    $owed = fn (array $liability): array => ['on_behalf_of' => $account, 'automatic_tax' => ['enabled' => true, 'liability' => $liability]];
     $invoice = taxedInvoice(livingAt(), [1000], more: $owed(['type' => 'account', 'account' => $account]));
 
     expect($invoice->automatic_tax->liability->toArray())->toBe(['account' => $account, 'type' => 'account'])->and($invoice->total)->toBe(1200);

@@ -107,10 +107,22 @@ final readonly class Prices implements Endpoints
         return new Response(200, $price->toArray($version));
     }
 
+    /**
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<string>  $values
+     */
+    private static function among(Parameters $params, string $name, array $values): ?string
+    {
+        $value = $params->string($name);
+
+        return $value === null || in_array($value, $values, true) ? $value : throw StripeError::refusedValue("{$params->name($name)} is one of ".implode(', ', $values).'.', $params->name($name));
+    }
+
     /** @link https://docs.stripe.com/api/prices/list */
     public function list(RecordedRequest $request, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'active', 'currency', 'lookup_keys', 'product', 'recurring', 'type']);
+        $params = Parameters::read($request, $version, self::LIST, [...Page::PARAMETERS, 'active', 'created', 'currency', 'lookup_keys', 'product', 'recurring', 'type']);
         $lookupKeys = $params->has('lookup_keys') ? $params->strings('lookup_keys') : null;
         if ($lookupKeys !== null && count($lookupKeys) > self::MOST_LOOKUP_KEYS) {
             throw StripeError::refusedValue('A list takes at most '.self::MOST_LOOKUP_KEYS.' lookup_keys.', 'lookup_keys');
@@ -122,7 +134,15 @@ final readonly class Prices implements Endpoints
         $active = $params->has('active') ? $params->boolean('active') : null;
         $currency = $params->string('currency');
         $type = $params->oneOf('type', ['one_time', 'recurring']);
-        $interval = $params->nested('recurring', ['interval'])->oneOf('interval', ['day', 'month', 'week', 'year']);
+        $created = Lists::range($params, 'created');
+        $recurring = $params->nested('recurring', null);
+        $recurring->ensureOnly(['interval', 'meter', 'usage_type']);
+        $interval = self::among($recurring, 'interval', ['day', 'month', 'week', 'year']);
+        $usage = self::among($recurring, 'usage_type', ['licensed', 'metered']);
+        $meter = $recurring->notEmpty('meter');
+        if ($meter !== null && ! $this->catalogue->hasMeter($meter, $request->account())) {
+            throw StripeError::noSuch(404, 'meter', $meter, 'recurring[meter]');
+        }
 
         return Page::of(
             $this->catalogue->prices($request->account()),
@@ -131,6 +151,9 @@ final readonly class Prices implements Endpoints
                 && ($currency === null || $price->in($currency) !== null) // Also as an option. Checked in Stripe test mode on 2026-12-29.
                 && ($type ?? $price->type()) === $price->type()
                 && ($interval === null || $interval === ($price->recurring['interval'] ?? null))
+                && ($usage === null || ($price->recurring !== null && $price->usageType === $usage))
+                && ($meter === null || $price->meter === $meter)
+                && Lists::isWithin($created, $price->created)
                 && ($lookupKeys === null || in_array($price->lookupKey, $lookupKeys, true)),
             $params,
             $request->path,

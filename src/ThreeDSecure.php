@@ -76,14 +76,16 @@ final class ThreeDSecure
     /**
      * What the network of a card says about who is liable. Checked in Stripe test mode on 2026-12-30.
      *
+     * When nobody asked the customer, Visa has 02 without the customer for accounts in the United States, Japan, Australia and Singapore, and 07 for those in Great Britain and France. Checked on 2026-12-31.
+     *
      * @param  array<string, mixed>|null  $authentication
      */
-    public static function indicator(string $brand, ?array $authentication): ?string
+    public static function indicator(string $brand, ?array $authentication, bool $isOffSession): ?string
     {
         $given = $authentication['electronic_commerce_indicator'] ?? null;
 
         return match (true) {
-            $authentication === null => ['mastercard' => '00', 'visa' => self::NOT_VOUCHED][$brand] ?? null,
+            $authentication === null => ['mastercard' => '00', 'visa' => $isOffSession ? '02' : self::NOT_VOUCHED][$brand] ?? null,
             $given === self::ATTEMPTED && in_array($brand, ['amex', 'discover'], true) => null,
             default => is_string($given) ? $given : null,
         };

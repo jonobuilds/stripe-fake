@@ -331,13 +331,14 @@ it('refuses an end now in a preview together with another change', function (Clo
     'a trial' => [fn () => ['trial_end' => Time::$frozenAt + 5 * DAY], 'cancel_now'],
 ]);
 
-it('starts no trial in a subscription that is unpaid', function () {
+// Checked in Stripe test mode on 2026-12-30.
+it('starts a trial in a subscription that is unpaid', function () {
     $subscription = subscribe();
     changeCard($subscription, BROKEN);
     $this->fake->subscription($subscription->id)->failsToRenew();
     $this->fake->subscription($subscription->id)->stopsRetrying('unpaid');
 
-    saysUnsupported('unpaid', fn () => updated($subscription, ['trial_end' => Time::$frozenAt + 60 * DAY]));
+    expect(updated($subscription, ['trial_end' => Time::$frozenAt + 60 * DAY])->status)->toBe('trialing');
 });
 
 it('reads a preview only on the API version that made it', function () {

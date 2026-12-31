@@ -96,6 +96,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
 | [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
+| [`invoice()`](./subscriptions#invoice) | An invoice is late, or was paid twice. |
 
 ## Other products
 

@@ -60,7 +60,7 @@ it('takes a seller through the page of an account link', function () {
     $account = askOnboarding($server, 'GET', "/v1/accounts/{$id}");
 
     expect($url)->toStartWith("http://127.0.0.1:12111/setup/c/{$id}/")
-        ->and($page->body)->toContain('Set up your account')->toContain('name="website"')->toContain('test bank account')->not->toContain('name="birthday"')
+        ->and($page->body)->toContain('Set up your account')->toContain('name="website"')->toContain('test bank account')->toContain('name="birthday"')
         ->and($done->status)->toBe(303)
         ->and($done->headers['Location'])->toBe('https://shop.example/back')
         ->and($account)->toMatchArray(['charges_enabled' => true, 'payouts_enabled' => true, 'details_submitted' => true, 'business_type' => 'individual', 'email' => 'jenny@example.com'])
@@ -113,7 +113,8 @@ it('saves what there is for later', function () {
 
     expect($left->headers['Location'])->toBe('https://shop.example/back')
         ->and($account)->toMatchArray(['charges_enabled' => false, 'details_submitted' => false])
-        ->and($account['requirements']['currently_due'])->toContain('representative.last_name', 'external_account')->not->toContain('representative.first_name', 'business_profile.url')
+        ->and($account['requirements']['currently_due'])->toContain('external_account')->not->toContain('business_profile.url')
+        ->and(json_encode($account['requirements']['currently_due']))->toMatch('/"person_\w+\.last_name"/')->not->toContain('first_name')
         ->and(openOnboarding($server, onboardingLink($server, $id))()->body)->toContain('value="Jenny"')->toContain('value="https://books.example.org"');
 });
 
@@ -249,7 +250,7 @@ it('lets the owner choose the country when the platform named none', function ()
 
 it('takes a bank account of the owner', function () {
     $server = new Server;
-    $id = seller($server);
+    $id = seller($server, ['type' => 'custom']);
     $banks = fn (): array => askOnboarding($server, 'GET', "/v1/accounts/{$id}/external_accounts")['data'];
 
     openOnboarding($server, onboardingLink($server, $id))(['do' => 'submit', 'bank' => ['account_number' => '00012345', 'routing_number' => '10-88-00']] + SELLER);
@@ -277,7 +278,7 @@ it('takes the owners and directors of a company', function (string $made, string
     $added = $names();
     $browser(['do' => "without:{$match[1]}"]);
     $removed = $names();
-    $browser(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'more' => ['company.tax_id' => '12345678']] + $someone('Ada', ['owner']) + SELLER);
+    $browser(['do' => 'submit', 'type' => 'company', 'company_name' => 'Rosen Ltd', 'more' => ['company.tax_id' => '12345678', 'representative.relationship.title' => 'Director']] + $someone('Ada', ['owner']) + SELLER);
 
     expect($without->body)->toContain('what they are in the company')
         ->and($page->body)->toContain('Grace Hopper')->toContain('Owner, Director')->toContain('value="Rosen Ltd"')

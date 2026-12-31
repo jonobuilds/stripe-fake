@@ -69,6 +69,54 @@ final readonly class ShippingRates implements Endpoints
         return $rates;
     }
 
+    /**
+     * The rate that an invoice names or describes, which has to have an amount in its currency.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/invoices/create#create_invoice-shipping_cost
+     */
+    public function ofInvoice(Parameters $given, ?string $account, string $currency): Record
+    {
+        if ($given->has('shipping_rate') && $given->has('shipping_rate_data')) {
+            throw StripeError::refusedValue('shipping_cost takes a shipping_rate or shipping_rate_data, not both.', $given->name('shipping_rate'));
+        }
+        if ($given->has('shipping_rate_data')) {
+            $data = $given->nested('shipping_rate_data', ['delivery_estimate', 'display_name', 'fixed_amount', 'metadata', 'tax_behavior', 'tax_code', 'type']);
+            $data->required('display_name');
+            $data->required('type');
+            $rate = new Record('shipping_rate', Id::make('shr'), $account, ['active' => false] + self::values(self::typed($data->given('delivery_estimate', 'display_name', 'fixed_amount', 'metadata', 'tax_behavior', 'tax_code', 'type'))));
+
+            return self::currency($rate->map('fixed_amount')) === $currency
+                ? $this->library->add($rate)
+                : throw StripeError::refusedValue("The invoice is in {$currency}, and so has to be its shipping.", $given->name('shipping_rate_data'));
+        }
+        $id = $given->required('shipping_rate');
+        $rate = $this->library->record('shipping_rate', $id, $account) ?? throw StripeError::noSuch(400, 'shipping rate', $id, $given->name('shipping_rate'));
+        if (! $rate->is('active')) {
+            throw StripeError::refusedValue("The shipping rate {$id} is archived.", $given->name('shipping_rate'));
+        }
+
+        return isset(self::options($rate->values)[$currency]) ? $rate : throw StripeError::refusedValue("The shipping rate {$id} has no amount in {$currency}, the currency of the invoice.", $given->name('shipping_rate'));
+    }
+
+    /**
+     * Whole numbers for the texts that a request sends.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private static function typed(array $given): array
+    {
+        array_walk_recursive($given, function (mixed &$value, int|string $name): void {
+            if (in_array($name, ['amount', 'value'], true)) {
+                $value = is_string($value) && preg_match('/^[0-9]{1,18}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger("shipping_cost[shipping_rate_data][{$name}]");
+            }
+        });
+
+        return Library::named($given);
+    }
+
     public static function amount(Record $rate, string $currency): int
     {
         $amount = self::options($rate->values)[$currency]['amount'] ?? 0;

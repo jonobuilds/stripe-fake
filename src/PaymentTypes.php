@@ -560,7 +560,7 @@ final readonly class PaymentTypes
         if (! $settings->has('payment_method_options')) {
             return $before;
         }
-        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH]);
+        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH, ...BillingOptions::types()]);
 
         return match (true) {
             $options->isEmpty(self::CASH) => null,
@@ -582,7 +582,7 @@ final readonly class PaymentTypes
         if ($settings->isEmpty('payment_method_options')) {
             return null;
         }
-        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH]);
+        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH, ...BillingOptions::types()]);
         if ($options->isEmpty(self::CARD)) {
             return null;
         }

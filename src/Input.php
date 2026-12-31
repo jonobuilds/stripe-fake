@@ -106,6 +106,10 @@ final class Input
     {
         if (is_array($type)) {
             if ($value === '') {
+                if (isset($type['*']) && str_starts_with($name, 'spending_controls[')) { // Checked in Stripe test mode on 2026-12-31.
+                    return [];
+                }
+
                 return isset($type['?']) ? null : throw StripeError::emptyParameter($name);
             }
 

@@ -344,6 +344,9 @@ function refusal(Closure $call): array
     return $error instanceof ApiErrorException ? [$error->getHttpStatus(), $error->getStripeCode(), $error->getStripeParam()] : throw $error;
 }
 
+// The events about an invoice whose payment succeeded. The first one is there since 2025-05-28.basil.
+define('PAID', [...(Version::isBefore('2025-05-28.basil') ? [] : ['invoice_payment.paid']), 'invoice.paid', 'invoice.payment_succeeded']);
+
 const DETAILS = ['name' => 'Sam', 'email' => 'sam@example.com', 'phone' => '+351911111111', 'address' => ['line1' => '1 High St', 'city' => 'Leeds', 'country' => 'GB', 'postal_code' => 'LS1 1AA']];
 
 /** @return array<string, mixed> The parameters of a payment of 200.00, or of 20000 in a currency without decimals. */

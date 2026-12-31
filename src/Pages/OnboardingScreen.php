@@ -356,8 +356,9 @@ final readonly class OnboardingScreen
             in_array($needed, ['business_profile.url', 'business_profile.product_description'], true) => 'website',
             $needed === 'business_profile.support_phone' => 'support_phone',
             in_array($needed, ['company.name', 'company.registered_name'], true) => 'company_name',
-            str_starts_with($needed, 'company.address') => 'address',
-            preg_match('/^(tos_acceptance|external_account|directors\.|owners\.|company\.(directors|owners)_provided)/', $needed) === 1 => '',
+            $needed === 'company.phone' => 'phone',
+            preg_match('/^company\.address\b/', $needed) === 1 => 'address',
+            preg_match('/^(tos_acceptance|external_account|settings\.payments\.statement_descriptor$|(directors|executives|owners)\.|company\.(directors|executives|owners)_provided)/', $needed) === 1 => '',
             preg_match('/^(individual|representative|person_\w+)\.(first_name|last_name|email|phone|dob|address)\b/', $needed, $match) === 1 => $match[2] === 'dob' ? 'birthday' : $match[2],
             default => null,
         };
@@ -368,7 +369,10 @@ final readonly class OnboardingScreen
     {
         $representative = Html::text($this->onboarding->known($account), 'person.id');
 
-        return array_values(array_filter($this->onboarding->due($account), fn (string $name): bool => self::fieldOf($name, $representative) === null));
+        // The page takes the names of the others, and leaves the rest of them to your application, unless a test asks for something.
+        $isAskedFor = fn (string $name): bool => $this->onboarding->isAskedAgain($account) || preg_match('/^person_\w+\./', $name) !== 1 || str_starts_with($name, "{$representative}.");
+
+        return array_values(array_filter($this->onboarding->due($account), fn (string $name): bool => self::fieldOf($name, $representative) === null && $isAskedFor($name)));
     }
 
     private static function isDocument(string $name): bool
@@ -399,7 +403,7 @@ final readonly class OnboardingScreen
     {
         $asked = $this->asked($link, $account);
         $others = $this->others($account);
-        $needsBank = in_array('external_account', $this->onboarding->due($account), true);
+        $needsBank = in_array('external_account', $this->onboarding->due($account), true) || $this->onboarding->hasNoBank($account);
         $showsBank = $needsBank || ($link->text('type') === 'account_update' && $this->onboarding->hasBanks($account));
         if ($asked === [] && $others === [] && ! $showsBank) {
             return Html::page('Nothing more to do', '<div class="box"><h1>'.Html::in('Nothing more to do').'</h1><p>'.Html::in('Stripe needs no more information from you now.').'</p>'.$this->leaveButton($link, 'Continue').'</div>', isNarrow: true);

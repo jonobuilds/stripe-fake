@@ -127,6 +127,9 @@ final class Charge
     /** Why the saved card was used without the customer. Null for every other payment. */
     private readonly ?string $credentialUsage;
 
+    /** Whether the network hears that the customer is not there. */
+    private readonly bool $isOffSession;
+
     /** How the application will use the card that it saves. */
     private readonly mixed $setupUsage;
 
@@ -187,6 +190,7 @@ final class Charge
             $payment->invoice?->subscription === null => 'unscheduled',
             default => 'recurring',
         };
+        $this->isOffSession = ! $payment->isInEurope && (($payment->isOffSession && $payment->invoice === null) || $this->credentialUsage === 'recurring');
         $elsewhere = $payment->types->authenticatedElsewhere();
         $authentication = match (true) {
             $card->type() !== PaymentTypes::CARD => null,
@@ -629,7 +633,7 @@ final class Charge
             'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => ThreeDSecure::indicator($brand, $this->authentication),
+            'electronic_commerce_indicator' => ThreeDSecure::indicator($brand, $this->authentication, $this->isOffSession),
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

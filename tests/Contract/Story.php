@@ -46,13 +46,13 @@ final class Story
 
     /** What depends on the settings of the account, on the clock of the test or on when Stripe gets round to it. */
     private const LEFT_OUT = [
-        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_availability_date', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_payment_attempt', 'payment_details',
+        'account_country', 'account_name', 'advice_code', 'authorization_code', 'available_on', 'balance_type', 'calculated_statement_descriptor', 'allowed_payment_method_types', 'amount_paid_off_stripe', 'doc_url', 'client_ip', 'size', 'exchange_rate', 'expected_availability_date', 'expected_debit_date', 'financial_addresses', 'fee', 'fee_details', 'managed_payments', 'adaptive_pricing', 'branding_settings', 'net', 'network_transaction_id', 'outcome', 'network_decline_code', 'next_invoice_sequence', 'next_payment_attempt', 'payment_details',
         'payment_method_configuration_details', 'payment_method_options', 'payment_method_type', 'reference', 'reference_status', 'payment_method_types', 'rendering', 'test_clock', 'use_stripe_sdk',
         'last_seen_at', 'serial_number', // Of a reader.
     ];
 
     /** Stripe writes its events in the version of the account, which names these in another way. */
-    private const NAMED_OTHERWISE = ['amount_paid', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes'];
+    private const NAMED_OTHERWISE = ['amount_paid', 'application_fee_amount', 'amount_remaining', 'automatically_finalizes_at', 'charge', 'coupon', 'current_period_end', 'current_period_start', 'discount', 'discounts', 'items', 'paid_out_of_band', 'payment_intent', 'source', 'starting_balance', 'status_details', 'tax', 'total_pretax_credit_amounts', 'total_tax_amounts', 'total_taxes', 'transfer_data'];
 
     /** Stripe sends these by itself some days before, which the fake only does with a test clock of its own. */
     private const EARLY = ['customer.subscription.trial_will_end', 'invoice.upcoming'];
@@ -65,8 +65,17 @@ final class Story
 
     private bool $followsCharges = false;
 
+    private bool $hasRetries = false;
+
     /** @var array<string, string> What the answers were about, by ID. */
     private array $met = [];
+
+    private bool $hasTimes = true;
+
+    private bool $hasEvents = true;
+
+    /** The connected account whose events are compared. */
+    private ?string $account = null;
 
     /** @var list<Closure(): mixed> What to remove from Stripe at the end. */
     private array $toRemove = [];
@@ -86,7 +95,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...SavedCardStories::all(), ...MorePaymentStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...SourceStories::all(), ...SandboxStories::all(), ...CountryStories::all(), ...PaymentRecordStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...CountryStories::all(), ...InvoiceDetailStories::all(), ...EarlyInvoiceStories::all(), ...CreditAndQuantityStories::all(), ...TrialOfferStories::all(), ...BillingScheduleStories::all(), ...SandboxStories::all(), ...PaymentRecordStories::all(), ...SourceStories::all(), ...SavedCardStories::all(), ...MorePaymentStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -103,10 +112,14 @@ final class Story
         }
     }
 
-    /** A customer whose time can pass. */
-    public function customer(?string $card = 'pm_card_visa', bool $hasClock = false): string
+    /**
+     * A customer whose time can pass.
+     *
+     * @param  bool  $isClockOfBoth  Whether the fake gets a test clock too, which then does everything by itself.
+     */
+    public function customer(?string $card = 'pm_card_visa', bool $hasClock = false, bool $isClockOfBoth = false): string
     {
-        if ($hasClock && $this->fake === null) {
+        if ($hasClock && ($this->fake === null || $isClockOfBoth)) {
             $this->clock = $this->stripe->testHelpers->testClocks->create(['frozen_time' => $this->start, 'name' => 'stripe-fake contract test'])->id;
         }
         $this->customer = $this->stripe->customers->create(['description' => 'stripe-fake contract test', 'email' => 'sam@example.com', 'name' => 'Sam'] + ($this->clock === null ? [] : ['test_clock' => $this->clock]))->id;
@@ -151,9 +164,9 @@ final class Story
      * @param  Closure(T): bool  $isReady
      * @return T
      */
-    public function soon(Closure $ask, Closure $isReady): mixed
+    public function soon(Closure $ask, Closure $isReady, int $most = 10): mixed
     {
-        for ($tries = 0; $tries < 10; $tries++) {
+        for ($tries = 0; $tries < $most; $tries++) {
             $answer = $ask();
             if ($this->fake !== null || $isReady($answer)) {
                 break;
@@ -183,9 +196,43 @@ final class Story
         return $ask();
     }
 
-    /** What the events at the end are about, when a step made the customer. */
-    public function follow(string $customer): void
+    /**
+     * A connected account that can take money. Stripe needs a minute to check one, so the sandbox keeps it for the next story.
+     *
+     * @param  'custom'|'standard'  $type  Only a standard one can take payments of its own in a new account.
+     */
+    public function seller(string $type = 'custom'): string
     {
+        if ($this->fake !== null) {
+            return $this->fake->connectAccount(country: 'US')->id;
+        }
+        $name = "stripe-fake {$type} seller";
+        foreach ($this->stripe->accounts->all(['limit' => 100])->autoPagingIterator() as $account) {
+            if (($account->metadata['name'] ?? null) === $name && ($type === 'standard' || $account->charges_enabled)) {
+                return $account->id;
+            }
+        }
+        $address = ['line1' => 'address_full_match', 'city' => 'Oakland', 'state' => 'CA', 'postal_code' => '94612'];
+        $both = ['capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]];
+        $account = $this->stripe->accounts->create(['country' => 'US', 'type' => $type, 'metadata' => ['name' => $name]] + ($type === 'standard' ? [] : $both + [
+            'business_type' => 'individual',
+            'business_profile' => ['mcc' => '5734', 'url' => 'https://accessible.stripe.com'],
+            'external_account' => 'btok_us_verified',
+            'individual' => ['first_name' => 'Jenny', 'last_name' => 'Rosen', 'email' => 'jenny@example.com', 'phone' => '0000000000', 'dob' => ['day' => 1, 'month' => 1, 'year' => 1901], 'address' => $address, 'id_number' => '000000000'],
+            'tos_acceptance' => ['date' => time(), 'ip' => '8.8.8.8'],
+        ]));
+        for ($tries = 0; $type === 'custom' && $tries < 60 && ! $account->charges_enabled; $tries++) {
+            sleep(5);
+            $account = $this->stripe->accounts->retrieve($account->id);
+        }
+
+        return $account->id;
+    }
+
+    /** What the events at the end are about, when a step made the customer. */
+    public function follow(string $customer, ?string $account = null): void
+    {
+        $this->account = $account;
         $this->customer = $customer;
     }
 
@@ -505,11 +552,31 @@ final class Story
         $this->goTo(fn (int $now): int => $now + $days * 86400, fn (StripeFake $fake) => $inTheFake === null ? $fake->subscription($subscription)->daysPass($days) : $inTheFake($fake->subscription($subscription)));
     }
 
+    /** The time of the customer's test clock. */
+    public function now(): int
+    {
+        return (int) $this->stripe->testHelpers->testClocks->retrieve((string) $this->clock)->frozen_time;
+    }
+
+    /** Whatever Stripe does in these days happens by itself. The fake needs a test clock too. */
+    public function goesOn(int $days): void
+    {
+        $this->advance($this->now() + $days * 86400);
+    }
+
+    /** Every retry of the next renewal fails too. Stripe chooses when it tries again, so equal events count once. */
+    public function retriesFail(string $subscription): void
+    {
+        $this->hasRetries = true;
+        $now = $this->stripe->subscriptions->retrieve($subscription);
+        $this->advance((int) ($now->items->data[0]->current_period_end ?? $now->current_period_end) + 16 * 86400);
+    }
+
     /** The period is over, and so is the hour after which Stripe collects the money. */
-    public function periodEnds(string $subscription, Closure $inTheFake, int $hoursLater = 2): void
+    public function periodEnds(string $subscription, Closure $inTheFake, int $hoursLater = 2, int $item = 0): void
     {
         $now = $this->stripe->subscriptions->retrieve($subscription);
-        $this->goTo(fn (): int => (int) ($now->items->data[0]->current_period_end ?? $now->current_period_end) + $hoursLater * 3600, fn (StripeFake $fake) => $inTheFake($fake->subscription($subscription)));
+        $this->goTo(fn (): int => (int) ($now->items->data[$item]->current_period_end ?? $now->current_period_end) + $hoursLater * 3600, fn (StripeFake $fake) => $inTheFake($fake->subscription($subscription)));
     }
 
     /** The current phase of a schedule is over, and so is the hour after which Stripe collects the money. */
@@ -530,7 +597,19 @@ final class Story
      */
     public function told(): array
     {
-        return $this->told + ['events' => $this->events()];
+        return $this->told + ($this->hasEvents ? ['events' => $this->events()] : []);
+    }
+
+    /** Stripe test mode does at once what the fake does when the time comes. */
+    public function leavesOutTimes(): void
+    {
+        $this->hasTimes = false;
+    }
+
+    /** How often Stripe tells of a connected account while it looks at one is chance. */
+    public function leavesOutEvents(): void
+    {
+        $this->hasEvents = false;
     }
 
     /** Deleting a clock deletes its customer. */
@@ -584,6 +663,15 @@ final class Story
         if (($values['object'] ?? null) === 'price' && ($values['active'] ?? null) === false) { // Stripe uses the one that it made for the same amount on an earlier day.
             $values['created'] = max($this->start, $values['created'] ?? 0);
         }
+        if (! $this->hasTimes) {
+            unset($values['arrival_date'], $values['created']);
+            if (is_array($values['trace_id'] ?? null)) {
+                $values['trace_id']['value'] = isset($values['trace_id']['value']) ? 'string' : null;
+            }
+        }
+        if (in_array($values['object'] ?? null, ['account', 'person', 'capability'], true)) {
+            $values = self::withoutChance($values);
+        }
         if (($values['object'] ?? null) === 'climate.product') { // Stripe changes them, and shows the price in the currency of the account only.
             unset($values['created'], $values['current_prices_per_metric_ton'], $values['metric_tons_available']);
         }
@@ -617,6 +705,33 @@ final class Story
         return $seen;
     }
 
+    /**
+     * Which fields of an account Stripe leaves out when they are null follows from its country, and what it looks at right now is chance.
+     *
+     * @param  array<array-key, mixed>  $values
+     * @return array<array-key, mixed>
+     */
+    private static function withoutChance(array $values): array
+    {
+        $seen = [];
+        foreach ($values as $name => $value) {
+            if ($name === 'pending_verification' || $name === 'details' || $name === 'bacs_debit_payments' || ($value === false && in_array($name, ['id_number_provided', 'ssn_last_4_provided', 'vat_id_provided'], true)) || $value === null || $value === '') {
+                continue;
+            }
+            $isList = is_array($value) && array_is_list($value) && $value !== [] && is_string($value[0]);
+            if ($isList) { // Which name the ID of a person, and are in the order of these.
+                $value = preg_replace('/^person_\w+/', 'person', $value);
+                sort($value);
+            }
+            $value = is_array($value) && ! $isList ? self::withoutChance($value) : $value;
+            if ($value !== [] || $name === 'metadata' || str_ends_with((string) $name, '_due')) {
+                $seen[$name] = $value;
+            }
+        }
+
+        return $seen;
+    }
+
     /** @param  Closure(int): int  $time  Given the time now. */
     private function goTo(Closure $time, Closure $inTheFake): void
     {
@@ -625,10 +740,15 @@ final class Story
 
             return;
         }
+        $this->advance($time($this->now()));
+    }
+
+    private function advance(int $time): void
+    {
         $clocks = $this->stripe->testHelpers->testClocks;
-        $clocks->advance((string) $this->clock, ['frozen_time' => $time((int) $clocks->retrieve((string) $this->clock)->frozen_time)]);
-        for ($try = 0; $try < 300; $try++) {
-            sleep(1);
+        $clocks->advance((string) $this->clock, ['frozen_time' => $time]);
+        for ($try = 0; $try < 600; $try++) {
+            $this->fake ?? sleep(1);
             if ($clocks->retrieve((string) $this->clock)->status === 'ready') {
                 return;
             }
@@ -641,14 +761,17 @@ final class Story
     private function events(): array
     {
         if ($this->fake !== null) {
-            return $this->about(array_map(fn (WebhookEvent $event): Event => Event::constructFrom((array) json_decode($event->payload, true)), array_filter($this->fake->events(), fn (WebhookEvent $event): bool => $event->account === null))); // Stripe lists those of a connected account only there.
+            // Stripe lists those of a connected account only there.
+            $events = array_filter($this->fake->events(), fn (WebhookEvent $event): bool => $event->account === $this->account);
+
+            return $this->about(array_map(fn (WebhookEvent $event): Event => Event::constructFrom((array) json_decode($event->payload, true)), $events));
         }
         // Events can take a moment, so read them until two readings agree.
         $found = null;
         for ($reading = 0; $reading < 10; $reading++) {
             sleep(2);
             $before = $found;
-            $found = $this->about($this->stripe->events->all(['created' => ['gte' => $this->start - 5], 'limit' => 100])->autoPagingIterator());
+            $found = $this->about($this->stripe->events->all(['created' => ['gte' => $this->start - 5], 'limit' => 100], $this->account === null ? [] : ['stripe_account' => $this->account])->autoPagingIterator());
             if ($found === $before) {
                 break;
             }
@@ -674,6 +797,8 @@ final class Story
             // The older version of the API has no events about refunds, and the newer one adds the reference later.
             // The first settings of an account, which it only gets once at Stripe.
             $isLeftOut = $isLeftOut || ($event->type === 'tax.settings.updated' && isset($event->data->previous_attributes['status']));
+            // A new account numbers the invoices of each customer.
+            $isLeftOut = $isLeftOut || ($event->type === 'customer.updated' && isset($event->data->previous_attributes['next_invoice_sequence']));
             $isLeftOut = $isLeftOut || $event->type === 'refund.updated' || (in_array($event->type, ['refund.created', 'refund.failed'], true) && Version::isBefore('2024-10-28.acacia'));
             if ($event->type === 'payment_intent.amount_capturable_updated' && in_array('cashapp', $object->payment_method_types ?? $object->allowed_payment_method_types ?? [], true)) { // Stripe sends it once or twice.
                 $isLeftOut = $isLeftOut || isset($held[$id]);
@@ -681,16 +806,25 @@ final class Story
             }
             // The number of the next invoice, which the fake leaves out. Stripe sends it up to half a minute later.
             $isLeftOut = $isLeftOut || ($event->type === 'customer.updated' && isset($event->data->previous_attributes) && $event->data->previous_attributes->keys() === ['next_invoice_sequence']);
+            $isLeftOut = $isLeftOut || $event->type === 'invoice_payment.paid'; // Stripe sends it up to a minute later.
+            // Stripe gives the same file again when the same report was made before, and then sends nothing about it.
+            $isLeftOut = $isLeftOut || ($event->type === 'file.created' && $object->purpose === 'finance_report_run');
             if (! $isMet || $isLeftOut || in_array($event->type, self::EARLY, true)) {
                 continue;
             }
             $seen = Scenarios::event($event);
             $seen[2] = array_values(array_diff($seen[2], ['amount_paid_off_stripe', 'plan', 'quantity', 'receipt_url', 'rendering', 'starting_balance'], Version::isBefore('2026-12-16.endive') ? self::NAMED_OTHERWISE : []));
+            if ($object->object === 'subscription' && Version::isBefore('2024-04-10')) { // Which these versions don't have yet.
+                $seen[2] = array_values(array_diff($seen[2], ['invoice_settings']));
+            }
+            if ($object->object === 'product' && Version::isBefore('2026-12-16.endive')) { // Another name of the same list.
+                $seen[2] = array_values(array_diff($seen[2], ['features', 'marketing_features']));
+            }
             // Stripe is sometimes so quick that the invoice is paid already when it says that it is finalised.
             $found[] = in_array($event->type, ['invoice.created', 'invoice.finalized'], true) ? [$event->type, null, $seen[2]] : $seen;
         }
         sort($found);
 
-        return $found;
+        return $this->hasRetries ? array_values(array_unique($found, SORT_REGULAR)) : $found;
     }
 }

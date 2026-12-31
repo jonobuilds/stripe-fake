@@ -529,7 +529,7 @@ describe('an account', function () {
 
     // https://docs.stripe.com/api/accounts/object#account_object-requirements-currently_due
     it('needs a bank account again when its only one is deleted', function () {
-        $id = stripe()->accounts->create(['country' => 'GB', 'type' => 'custom'])->id;
+        $id = stripe()->accounts->create(['country' => 'GB', 'type' => 'custom', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]])->id;
         $needed = fn (): array => stripe()->accounts->retrieve($id)->requirements->currently_due;
         // It is in dollars, and the account is paid out in pounds. The last one in that currency could not be deleted.
         $bank = stripe()->accounts->createExternalAccount($id, ['external_account' => 'btok_us_verified'])->id;
@@ -542,14 +542,14 @@ describe('an account', function () {
 
     // https://docs.stripe.com/api/persons/update
     it('no longer needs what its representative has given', function () {
-        $id = stripe()->accounts->create(['country' => 'US', 'type' => 'custom'])->id;
+        $id = stripe()->accounts->create(['country' => 'US', 'type' => 'custom', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]])->id;
         $person = stripe()->accounts->createPerson($id, ['first_name' => 'Jane', 'relationship' => ['representative' => true]])->id;
         $needed = fn (): array => stripe()->accounts->retrieve($id)->requirements->currently_due;
-        expect($needed())->toContain('representative.last_name')->not->toContain('representative.first_name');
+        expect($needed())->toContain("{$person}.last_name")->not->toContain('representative.first_name');
 
         stripe()->accounts->updatePerson($id, $person, ['last_name' => 'Diaz']);
 
-        expect($needed())->not->toContain('representative.last_name');
+        expect($needed())->not->toContain("{$person}.last_name");
     });
 
     it('stops working for you when its owner disconnects it', function () {

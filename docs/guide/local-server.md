@@ -236,7 +236,7 @@ Send a seller to the `url` of an account link, and they can sign up as they woul
 
 ```bash
 curl http://127.0.0.1:12111/v1/accounts -u sk_test_anything: \
-    -d type=express -d country=GB -d "capabilities[transfers][requested]=true"
+    -d type=express -d country=GB -d "capabilities[card_payments][requested]=true" -d "capabilities[transfers][requested]=true"
 
 curl http://127.0.0.1:12111/v1/account_links -u sk_test_anything: \
     -d account=acct_123 -d type=account_onboarding \

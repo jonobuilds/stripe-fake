@@ -42,6 +42,24 @@ $account = $client->accounts->create(['type' => 'express', 'country' => 'GB']);
 $account->charges_enabled; // false
 ```
 
+An account that your application makes and fills in itself has the `requirements` that Stripe lists for its country, type and capabilities. When it has everything, Stripe looks at it for about a minute:
+
+```php
+$account = $client->accounts->create([
+    'type' => 'custom',
+    'country' => 'US',
+    'business_type' => 'individual',
+    'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]],
+]);
+
+$account->requirements->currently_due; // ['business_profile.mcc', 'business_profile.url', ...]
+
+// After your application has sent all of it:
+$stripe->timePasses('1 minute'); // charges_enabled is true, and account.updated is sent
+```
+
+A payout to one of Stripe's [test bank accounts that fail](https://docs.stripe.com/connect/testing#account-numbers), such as `btok_us_verified_noAccount`, is `pending` at first and `failed` ten seconds later.
+
 Stripe refuses payments, card setups and transfers for an account that it still needs information about, and so does the fake. The `connectedAccount` method acts for the owner:
 
 ```php

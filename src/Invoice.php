@@ -39,6 +39,39 @@ final class Invoice
     /** Set when the invoice is finalised. */
     public ?string $number = null;
 
+    /** What a request chose for that. */
+    public ?string $chosenNumber = null;
+
+    /** @var list<array{name: string, value: string}>|null */
+    public ?array $customFields = null;
+
+    /** @var array{amount_tax_display: string|null, pdf: array{page_size: string}|null, template: string|null, template_version: int|null}|null */
+    public ?array $rendering = null;
+
+    /** The date on it, when that is not the one at which it became final. */
+    public ?int $effectiveAt = null;
+
+    /** @var list<string>|null The tax IDs of your account. */
+    public ?array $accountTaxIds = null;
+
+    /** @var array{type: string, account?: string} */
+    public array $issuer = ['type' => 'self'];
+
+    /** What a customer paid too much, which is in the balance of the customer then. */
+    public int $overpaid = 0;
+
+    /** When a request wants it to become final, instead of after an hour. */
+    public ?int $finalizesAt = null;
+
+    /** @var array{amount_gte: int|null, item_reasons: list<array{line_item_ids: list<string>, usage_gte: int|null}>}|null Why Stripe made it before the period was over. */
+    public ?array $thresholdReason = null;
+
+    /** The final invoice that it is to take the place of. */
+    public ?self $revises = null;
+
+    /** The one that took its place. */
+    public ?string $latestRevision = null;
+
     public bool $isAttempted = false;
 
     /** The money for it is on its way from a bank account. */
@@ -60,12 +93,6 @@ final class Invoice
     public ?string $description = null;
 
     public ?string $footer = null;
-
-    /** @var list<mixed>|null Those of the customer, each with a name and a value. */
-    public ?array $customFields = null;
-
-    /** @var array<array-key, mixed>|null How the customer wants to see the tax. */
-    public ?array $rendering = null;
 
     public ?string $statementDescriptor = null;
 
@@ -170,6 +197,9 @@ final class Invoice
     /** @var array<string, mixed>|null The bank transfer that can pay it. */
     public ?array $bankTransfer = null;
 
+    /** @var array<string, array<string, mixed>> How it wants to be paid with other types. */
+    public array $billingOptions = [];
+
     /** @var array<string, mixed>|null What payment_settings says about the card, such as when to ask for 3D Secure. */
     public ?array $cardOptions = null;
 
@@ -190,6 +220,7 @@ final class Invoice
         ?int $created = null,
     ) {
         $this->terms = $subscription === null ? new ConnectTerms : $subscription->shared->terms();
+        $this->issuer = $subscription->issuer ?? ['type' => 'self'];
         $this->id = Id::make('in');
         $this->paymentId = Id::make('inpay');
         $this->created = $created ?? $subscription?->now() ?? $customer->now();
@@ -199,11 +230,20 @@ final class Invoice
         $this->subscriptionMetadata = $subscription->metadata ?? [];
         $this->paymentMethodTypes = $subscription?->paymentMethodTypes;
         $this->bankTransfer = $subscription?->bankTransfer;
+        $this->billingOptions = $subscription->billingOptions ?? [];
         $this->cardOptions = $subscription?->cardOptions;
         $this->isEarliest = $subscription !== null && $subscription->latestInvoice === null;
         $this->taxRates = $subscription->taxRates ?? [];
         $this->automaticTax = $subscription?->automaticTax;
         $this->locate();
+        $settings = $subscription->invoiceSettings ?? [];
+        $this->customFields = $settings['custom_fields'] ?? null ?: ($customer->invoiceSettings['custom_fields'] ?: null);
+        $this->footer = $settings['footer'] ?? $customer->invoiceSettings['footer'];
+        $this->description = $settings['description'] ?? null;
+        $this->accountTaxIds = $settings['account_tax_ids'] ?? null;
+        $this->issuer = $subscription->issuer ?? ['type' => 'self'];
+        $options = $customer->invoiceSettings['rendering_options'];
+        $this->rendering = $options === null && $reason !== 'manual' ? null : ['amount_tax_display' => $options['amount_tax_display'] ?? null, 'pdf' => $reason === 'manual' ? ['page_size' => 'auto'] : null, 'template' => $options['template'] ?? null, 'template_version' => null];
         $discounts = $subscription === null || $subscription->discounts === [] ? $customer->discounts() : $subscription->discounts;
         $this->discounts = array_values(array_filter($discounts, fn (Discount $discount): bool => $discount->appliesAt($this->created)));
         foreach ($lines as $line) {
@@ -279,7 +319,7 @@ final class Invoice
     /**
      * The invoice for a change, or for the end, of a subscription.
      *
-     * @param  'manual'|'subscription_cycle'|'subscription_update'  $reason
+     * @param  string  $reason  Its billing_reason.
      * @param  list<InvoiceLine>  $lines
      * @param  int|null  $periodStart  That of the current period when null.
      */
@@ -299,13 +339,14 @@ final class Invoice
     }
 
     /**
-     * What it says about the payment. The percentages of a subscription count for its periods only, and a fee of the invoice itself comes first.
+     * What it says about the payment. The percentages of a subscription count for each of its invoices, also for one that the application
+     * makes, and what the invoice itself says comes first. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/connect/subscriptions#calculate-fee-percent
      */
     public function connectTerms(): ConnectTerms
     {
-        $shared = in_array($this->reason, ['subscription_create', 'subscription_cycle', 'upcoming'], true) ? $this->subscription?->shared : null;
+        $shared = $this->subscription?->shared;
         $due = max(0, $this->amountDue());
         $fee = $this->terms->fee ?? SharedRevenue::part($due, $shared?->feePercent);
 
@@ -313,7 +354,7 @@ final class Invoice
             $fee === null ? null : min($fee, $due),
             $this->terms->onBehalfOf,
             $this->terms->destination,
-            $this->terms->amount ?? SharedRevenue::part($due, $shared?->amountPercent),
+            $this->terms->amount ?? ($this->terms->fee === null ? SharedRevenue::part($due, $shared?->amountPercent) : null),
         );
     }
 
@@ -327,9 +368,12 @@ final class Invoice
      *
      * @param  list<InvoiceLine>  $lines
      */
-    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription): self
+    public static function manual(Customer $customer, string $currency, array $lines, ?Subscription $subscription, ?Subscription $next = null): self
     {
         $invoice = new self($subscription, $customer, 'manual', $currency, $lines, $subscription?->periodStart);
+        if ($subscription === null && $next !== null) {
+            $invoice->period = ['start' => $next->periodStart, 'end' => $next->periodEnd];
+        }
         // Items of a subscription bring its period with them.
         foreach ($lines as $line) {
             $of = $line->item instanceof InvoiceItem ? $line->item->subscription : null;
@@ -339,6 +383,40 @@ final class Invoice
         }
 
         return $invoice;
+    }
+
+    /**
+     * A copy of a final invoice, which takes its place once it is final itself. Its items are new ones.
+     *
+     * Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/invoicing/invoice-edits
+     *
+     * @param  list<InvoiceLine>  $lines
+     */
+    public static function revisionOf(self $original, array $lines, ApiVersion $version): self
+    {
+        $invoice = new self($original->subscription, $original->customer, 'manual', $original->currency, $lines);
+        foreach (['accountTaxIds', 'automaticTax', 'collectionMethod', 'customFields', 'defaultPaymentMethod', 'description', 'discounts', 'effectiveAt', 'footer', 'issuer', 'metadata', 'paymentMethodTypes', 'period', 'rendering', 'shippingCost', 'shippingDetails', 'shippingRate', 'statementDescriptor', 'taxRates', 'terms'] as $name) {
+            $invoice->{$name} = $original->{$name};
+        }
+        $invoice->effectiveAt ??= $version->isBefore(ApiVersion::September2026) ? null : $original->finalizedAt; // Checked in Stripe test mode on 2026-12-30, on 13 API versions.
+        $invoice->revises = $original;
+
+        return $invoice;
+    }
+
+    /** When Stripe makes the draft final by itself. */
+    public function finalizesAt(): ?int
+    {
+        return $this->isDraft() ? $this->finalizesAt ?? $this->nextAttemptAt : null;
+    }
+
+    /** The time has come that a request chose, or the hour is over. */
+    public function reachFinalizing(): void
+    {
+        $this->nextAttemptAt = $this->finalizesAt();
+        $this->finalizesAt = null;
     }
 
     /**
@@ -372,6 +450,27 @@ final class Invoice
         $preview->isLater = false;
 
         return $preview;
+    }
+
+    /**
+     * What a request adds to a preview comes before what waits, and that before the periods. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @param  list<InvoiceItem>  $new
+     * @param  array<string, InvoiceItem>  $changed  By the ID of the item that each takes the place of.
+     */
+    public function addToPreview(array $new, array $changed): void
+    {
+        $lines = array_map(fn (InvoiceLine $line): InvoiceLine => $line->item instanceof InvoiceItem && isset($changed[$line->item->id]) ? InvoiceLine::ofItem($changed[$line->item->id]) : $line, $this->lines);
+        $isNext = fn (InvoiceLine $line): bool => ! $line->item instanceof InvoiceItem || ! $line->item->isProration;
+        $place = count($lines);
+        foreach ($lines as $position => $line) {
+            if ($isNext($line)) {
+                $place = $position;
+                break;
+            }
+        }
+        array_splice($lines, $place, 0, array_map(InvoiceLine::ofItem(...), $this->subscription?->isClassic() ? array_reverse($new) : $new));
+        $this->lines = $lines;
     }
 
     public function shownId(): string
@@ -425,6 +524,12 @@ final class Invoice
                 $line->item->invoice = null;
             }
         }
+    }
+
+    /** When it stopped being a draft. */
+    public function finalizedAt(): ?int
+    {
+        return $this->finalizedAt;
     }
 
     private function take(InvoiceLine $line): void
@@ -591,7 +696,7 @@ final class Invoice
      * @link https://docs.stripe.com/invoicing/integration/workflow-transitions
      * @link https://docs.stripe.com/billing/customer/balance
      */
-    public function finalize(string $number): void
+    public function finalize(): void
     {
         $this->locate();
         if ($this->automaticTax?->isLocated() === false) {
@@ -609,8 +714,14 @@ final class Invoice
         $this->settled = ['starting' => $this->startingBalance(), 'ending' => $sum - $due, 'due' => $due];
         $this->customerThen = $this->customerNow();
         $this->status = 'open';
-        $this->number = $number;
+        $this->number = $this->chosenNumber ?? $this->customer->nextInvoiceNumber(); // One that was chosen leaves the sequence alone.
         $this->finalizedAt = $finalizedAt;
+        if (($this->rendering['pdf']['page_size'] ?? null) === 'auto') {
+            $this->rendering['pdf'] = ['page_size' => 'letter']; // Whatever the country of the customer. Checked in Stripe test mode on 2026-12-30.
+        }
+        if ($this->revises?->dueDate !== null) {
+            $this->dueDate = $finalizedAt + $this->revises->dueDate - $this->revises->created;
+        }
         if ($this->reason !== 'manual' || $this->isApart) {
             $this->nextAttemptAt = null;
         }
@@ -625,7 +736,7 @@ final class Invoice
     public function stopCollecting(): void
     {
         $this->isCollecting = false;
-        $this->nextAttemptAt = null;
+        $this->nextAttemptAt = $this->finalizesAt = null;
     }
 
     /**
@@ -769,6 +880,14 @@ final class Invoice
         ], $this->finalizedAt);
     }
 
+    /** The payment of its own that paid for it, for the event about that. */
+    public function ownPaid(): ?Record
+    {
+        $payment = $this->ownPayment();
+
+        return $payment?->text('status') === 'paid' ? $payment : null;
+    }
+
     /**
      * What the browser needs to pay. Shown only when a request asks for it with expand.
      *
@@ -829,7 +948,7 @@ final class Invoice
             'object' => 'invoice',
             'account_country' => null, // The country and name of your business.
             'account_name' => null,
-            'account_tax_ids' => null,
+            'account_tax_ids' => $this->accountTaxIds,
             'amount_due' => $due,
             'amount_paid' => $paid,
             'amount_remaining' => $due - $paid,
@@ -852,16 +971,16 @@ final class Invoice
             'description' => $this->description,
             'discounts' => array_column($this->discounts, 'id'),
             'due_date' => $this->dueDate,
-            'effective_at' => $this->finalizedAt,
+            'effective_at' => $this->effectiveAt ?? $this->finalizedAt,
             'ending_balance' => $this->isLast ? null : ($this->isPreview ? min(0, ($this->isRecurring ? 0 : $total) + $this->startingBalance()) : $this->settled['ending'] ?? null),
             'footer' => $this->footer,
-            'from_invoice' => null,
+            'from_invoice' => $this->revises === null ? null : ['action' => 'revision', 'invoice' => $this->revises->id],
             ...($isNameless ? [] : [
                 'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
                 'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
             ]),
             'last_finalization_error' => $this->finalizationError,
-            'latest_revision' => null,
+            'latest_revision' => $this->latestRevision,
             'lines' => [
                 'object' => 'list',
                 'data' => array_map(fn (InvoiceLine $line): array => $line->toArray($this, $version, $sums), $this->lines),
@@ -871,15 +990,15 @@ final class Invoice
             'livemode' => false,
             'metadata' => (object) $this->metadata,
             'next_payment_attempt' => $this->isSent() ? null : $this->nextAttemptAt,
-            'number' => $this->number,
+            'number' => $this->number ?? $this->chosenNumber,
             'on_behalf_of' => $this->terms->onBehalfOf,
-            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions), 'payment_method_types' => $this->paymentMethodTypes],
+            'payment_settings' => ['default_mandate' => null, 'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions)), 'payment_method_types' => $this->paymentMethodTypes],
             'period_end' => $this->period['end'],
             'period_start' => $this->period['start'],
             'post_payment_credit_notes_amount' => $this->creditedAfter,
             'pre_payment_credit_notes_amount' => $this->creditedBefore,
             'receipt_number' => null,
-            'rendering' => $this->rendering === null ? null : $this->rendering + ['pdf' => ['page_size' => 'auto'], 'template_version' => null],
+            'rendering' => $this->rendering,
             'shipping_cost' => $this->shippingCost,
             'shipping_details' => $this->shippingDetails,
             'starting_balance' => $this->startingBalance(),
@@ -893,7 +1012,8 @@ final class Invoice
             'total_discount_amounts' => $discounts,
             'total_excluding_tax' => $total - $sums->tax(),
             'webhooks_delivered_at' => $this->isPreview ? null : $this->created,
-            'application_fee_amount' => $terms->fee,
+            // A percentage counts once the invoice is final, and what was asked for also when it is more than the total. Checked in Stripe test mode on 2026-12-31.
+            'application_fee_amount' => $this->terms->fee ?? ($isDraft && ! $this->isPreview ? null : $terms->fee),
             'charge' => $this->isPaidElsewhere ? null : $this->payment?->latestCharge?->id,
             'discount' => count($this->discounts) === 1 ? $this->discounts[0]->toArray($version) : null, // Null with several. Checked in Stripe test mode on 2026-12-29.
             // https://docs.stripe.com/api/invoices/object?api-version=2024-06-20#invoice_object-subscription_proration_date
@@ -906,12 +1026,13 @@ final class Invoice
             'subscription_details' => ['metadata' => $this->subscription === null || $this->isApart ? null : (object) $this->subscriptionMetadata],
             'tax' => $taxes === [] ? null : $sums->tax(),
             'total_tax_amounts' => InvoiceLine::taxAmounts($taxes),
-            'transfer_data' => $terms->destination === null ? null : ['amount' => $terms->amount, 'destination' => $terms->destination],
-            'amount_overpaid' => 0,
+            'transfer_data' => $terms->destination === null ? null : ['amount' => $isDraft && ! $this->isPreview ? $this->terms->amount : $terms->amount, 'destination' => $terms->destination],
+            'amount_overpaid' => $this->overpaid,
             ...($this->givenUpFor === null || $this->status !== 'uncollectible' ? [] : ['status_details' => ['uncollectible' => ['reason' => $this->givenUpFor]]]),
-            'automatically_finalizes_at' => $isDraft && ! $this->isPreview ? $this->nextAttemptAt : null,
+            'automatically_finalizes_at' => $this->isPreview ? null : $this->finalizesAt(),
             'customer_account' => null,
-            'issuer' => $this->subscription->issuer ?? ['type' => 'self'],
+            'issuer' => $this->issuer,
+            ...($this->thresholdReason === null ? [] : ['threshold_reason' => $this->thresholdReason]),
             'parent' => $this->quote !== null ? ['quote_details' => ['quote' => $this->quote], 'subscription_details' => null, 'type' => 'quote_details'] : ($this->subscription === null || $this->isApart ? null : [
                 'quote_details' => null,
                 'subscription_details' => ['metadata' => (object) $this->subscriptionMetadata, 'subscription' => $this->subscription->id, ...($this->prorationDate !== null ? ['subscription_proration_date' => $this->prorationDate] : [])],

@@ -27,6 +27,7 @@ final readonly class Renewals
         private Events $events,
         private Discounts $discounts,
         private Catalogue $catalogue,
+        public EarlyInvoices $early,
         public Waiting $waiting = new Waiting,
     ) {}
 
@@ -50,7 +51,7 @@ final readonly class Renewals
             return $preview;
         }
         $next = clone $subscription;
-        $next->startNextPeriod();
+        $next->startNextUnbilledPeriod();
 
         return Invoice::preview($next, $this->customer($subscription), 'upcoming', $this->lines($next), ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd], isLater: true);
     }
@@ -96,7 +97,13 @@ final readonly class Renewals
         }
         $subscription->startNextPeriod();
         $known = array_column($this->billing->waitingFor($subscription), 'id');
-        $invoice = Invoice::ofPeriod($subscription, $customer, $this->lines($subscription));
+        $lines = $this->lines($subscription);
+        if ($lines === [] && $subscription->billingSchedules !== []) { // It was billed ahead. Checked in Stripe test mode on 2026-12-30.
+            $this->events->changed('customer.subscription.updated', $before, $subscription);
+
+            return;
+        }
+        $invoice = Invoice::ofPeriod($subscription, $customer, $lines);
         $subscription->latestInvoice = $invoice;
         $this->billing->add($subscription, $invoice);
         foreach ($invoice->lines() as $line) {
@@ -134,16 +141,11 @@ final readonly class Renewals
         if ($subscription->goal !== null && ($subscription->pendingUpdate['expires'] ?? 0) <= $time) {
             $this->billing->dropPendingUpdate($subscription);
         }
-        foreach ($this->billing->invoices($subscription->account) as $invoice) {
-            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->nextAttemptAt !== null && $invoice->nextAttemptAt <= $time) {
-                $subscription->moveTo($invoice->nextAttemptAt);
-                if ($invoice->isSent() || $subscription->pausedCollection !== null) {
-                    $this->finish($invoice, $this->customer($subscription));
-                } else {
-                    $this->collect($subscription, $invoice, $this->customer($subscription), null);
-                }
-            }
+        while (($next = $this->early->next($subscription)) !== null && $next <= $time) {
+            $this->passDrafts($subscription, $next);
+            $this->early->bill($subscription, $next);
         }
+        $this->passDrafts($subscription, $time);
         $resumesAt = $subscription->pausedCollection['resumes_at'] ?? null;
         if ($resumesAt !== null && $resumesAt <= $time) {
             $before = clone $subscription;
@@ -158,6 +160,23 @@ final readonly class Renewals
             $this->becomePastDue($subscription);
         }
         $subscription->moveTo($time);
+        $this->early->billUsage($subscription);
+    }
+
+    /** The invoices whose hour is over become final. */
+    private function passDrafts(Subscription $subscription, int $time): void
+    {
+        foreach ($this->billing->invoices($subscription->account) as $invoice) {
+            if ($invoice->subscription === $subscription && $invoice->isDraft() && $invoice->isCollecting && $invoice->finalizesAt() !== null && $invoice->finalizesAt() <= $time) {
+                $invoice->reachFinalizing();
+                $subscription->moveTo((int) $invoice->nextAttemptAt);
+                if ($invoice->isSent() || $subscription->pausedCollection !== null) {
+                    $this->finish($invoice, $this->customer($subscription));
+                } else {
+                    $this->collect($subscription, $invoice, $this->customer($subscription), null);
+                }
+            }
+        }
     }
 
     /**
@@ -174,7 +193,7 @@ final readonly class Renewals
     private function finishAll(Invoice $invoice, Invoice $draft, Customer $customer): void
     {
         $subscription = $this->subscription($invoice);
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $this->billing->applyBalance($invoice);
         if ($invoice->amountDue() === 0) {
             $invoice->pay();
@@ -305,10 +324,10 @@ final readonly class Renewals
     /** @param  'canceled'|'past_due'|'unpaid'  $status */
     private function endUnpaid(Subscription $subscription, string $status): void
     {
-        $this->billing->stopCollecting($subscription);
 
         $before = clone $subscription;
         if ($status === 'canceled') {
+            $this->billing->stopCollecting($subscription);
             $subscription->endUnpaid();
             $this->events->record('customer.subscription.deleted', $subscription);
             $this->billing->tellSchedule($subscription);
@@ -379,7 +398,7 @@ final readonly class Renewals
 
     private function collectAll(Subscription $subscription, Invoice $invoice, Invoice $draft, Customer $customer, ?PlannedOutcome $chosen): void
     {
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $this->billing->applyBalance($invoice);
         if ($invoice->amountDue() === 0) {
             $invoice->pay();

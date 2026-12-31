@@ -343,3 +343,16 @@ it('makes a charge when the bank wants authentication, but not when Stripe alrea
 it('declines pm_card_chargeCustomerFail without a customer too', function () {
     expect(thrownBy(fn () => stripe()->paymentIntents->create(confirmed('pm_card_chargeCustomerFail')))->getDeclineCode())->toBe('generic_decline');
 });
+
+// Compared with accounts in the United States, Great Britain and four other countries on 2026-12-31.
+it('tells the network that the customer is not there, except in Europe', function (string $country, string $expected) {
+    onlySince('2026-10-28.endive');
+    $seller = ['stripe_account' => $this->fake->connectAccount(country: $country)->id];
+    $customer = stripe()->customers->create([], $seller)->id;
+    $card = stripe()->paymentMethods->attach('pm_card_visa', ['customer' => $customer], $seller)->id;
+
+    $indicator = fn (array $params): ?string => stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'usd', 'customer' => $customer, 'payment_method' => $card, 'confirm' => true, 'return_url' => 'https://shop.test', 'expand' => ['latest_charge']] + $params, $seller)
+        ->latest_charge->payment_method_details->card->electronic_commerce_indicator;
+
+    expect($indicator(['off_session' => true]))->toBe($expected)->and($indicator([]))->toBe('07');
+})->with([['US', '02'], ['JP', '02'], ['GB', '07'], ['FR', '07']]);

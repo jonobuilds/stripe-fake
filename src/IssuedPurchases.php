@@ -11,7 +11,7 @@ use LogicException;
 /**
  * What people do with the cards that an application gave them: authorizations, transactions, disputes and settlements.
  *
- * This follows Stripe's documentation. It was never compared with Stripe test mode, which needs an account with Issuing.
+ * This follows Stripe's documentation. It was never compared with Stripe test mode, which made no cards for the account used for the comparison.
  *
  * @internal
  *
@@ -491,7 +491,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             $isExpired => 'card_expired',
             $holder instanceof Record && $holder->text('status') === 'blocked' => 'cardholder_blocked',
             $holder instanceof Record && $holder->text('status') === 'inactive' => 'cardholder_inactive',
-            $holder instanceof Record && isset($holder->map('requirements')['disabled_reason']) => 'cardholder_verification_required',
+            $holder instanceof Record && ! Issuing::isNew($holder) && isset($holder->map('requirements')['disabled_reason']) => 'cardholder_verification_required',
             ($checks['cvc_check'] ?? null) === 'mismatch', ($checks['expiry_check'] ?? null) === 'mismatch', str_ends_with(is_string($checks['pin_check'] ?? null) ? $checks['pin_check'] : '', 'mismatch') => 'verification_failed',
             $amount > self::MOST, ! $this->isAllowed($card, $authorization, $amount, [$card, ...$this->replacedBy($card)]) => 'spending_controls',
             $holder instanceof Record && ! $this->isAllowed($holder, $authorization, $amount, array_values(array_filter($this->library->records(Issuing::CARD, $card->account), fn (Record $one): bool => $one->values['cardholder'] === $holder))) => 'spending_controls',

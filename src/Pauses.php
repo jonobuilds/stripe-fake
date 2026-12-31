@@ -41,7 +41,7 @@ final readonly class Pauses
         $items = $this->changes->creditsOfPause($subscription, $terms);
         $invoice = $terms->isInvoiced && $items !== [] ? Invoice::ofChange($subscription, $customer, 'subscription_update', PlanChanges::newestFirst($items)) : null;
         if ($invoice !== null && ! $isLater) {
-            $invoice->finalize($customer->nextInvoiceNumber());
+            $invoice->finalize();
             $this->billing->applyBalance($invoice);
         } else {
             $invoice?->collectLater();
@@ -138,7 +138,7 @@ final readonly class Pauses
         if ($due === 0) {
             $this->renewSetup($subscription, $isOnPayment);
         }
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $payment = $due === 0 ? null : $this->payments->forInvoice($invoice, $card, isOffSession: $params === null);
         if ($payment !== null && $card !== null && $isOnPayment) {
             if ($params === null) {
@@ -345,7 +345,7 @@ final readonly class Pauses
         $customer = $this->customer($subscription);
         $invoice = Invoice::ofChange($subscription, $customer, 'subscription_cycle', $lines, $anchor ?? $subscription->periodEnd);
         $subscription->pendingUpdate = ['anchor' => $anchor, 'expires' => $subscription->now() + self::TIME_TO_PAY, 'trialEnd' => null, 'with' => []];
-        $invoice->finalize($customer->nextInvoiceNumber());
+        $invoice->finalize();
         $subscription->latestInvoice = $invoice;
         $this->billing->addInvoice($invoice);
         $this->billing->applyBalance($invoice);
