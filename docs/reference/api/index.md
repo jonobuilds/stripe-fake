@@ -95,6 +95,7 @@ Each entry says what the method does, shows a call, and ends with its signature 
 | [`paysOutAutomatically()`](./later#pays-out-automatically) | Stripe pays out by itself while time passes. |
 | [`payout()`](./later#payout) and [`topUp()`](./later#top-up) | The bank accepts or refuses a payout or top-up. |
 | [`subscription()`](./subscriptions#subscription) | Renewals, retries, trials and the end of a subscription. |
+| [`checkAccess()`](./subscriptions#check-access) and [`accessStory()`](./subscriptions#access-story) | Whether your application gives the right customers access, from the trial to a dispute. |
 | [`subscriptionSchedule()`](./subscriptions#subscription-schedule) | A schedule starts, and its phases end. |
 | [`invoice()`](./subscriptions#invoice) | An invoice is late, or was paid twice. |
 

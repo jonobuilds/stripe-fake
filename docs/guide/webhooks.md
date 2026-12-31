@@ -27,6 +27,8 @@ Name the events that your endpoint listens to if it does not get all of them:
 $stripe->deliverWebhooks($deliver, types: ['invoice.paid', 'customer.subscription.deleted']);
 ```
 
+To find out whether your application still lets the right customers in after all of these, use [`checkAccess`](/guide/access). <Badge type="info" text="Since 0.16.0" />
+
 ## Sending an event to your application
 
 Find the last event of a type with `lastEvent`, and sign it with the secret that your application checks:

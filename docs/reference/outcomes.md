@@ -66,6 +66,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [A new card from the bank](/guide/saved-cards#cards-that-the-bank-replaces) | `$stripe->renewCard($id, 4, 2031)` |
 | [An AI agent's token that expires](/guide/shared-payments#tokens-that-end-early) | `$stripe->sharedPaymentToken($id)->expires()` |
 | [A month that goes by, with all that is due](/guide/time) | `$stripe->timePasses('32 days')` |
+| [Who still has access](/guide/access), through all of these | `$stripe->checkAccess($subscribe, $hasAccess)` |
 | [A renewal](/guide/subscriptions#renewals) | `$stripe->subscription($id)->renews()` |
 | [A renewal that fails](/guide/subscriptions#renewals) | `$stripe->subscription($id)->failsToRenew()` |
 | [Another try after that](/guide/subscriptions#failed-payments) | `$stripe->subscription($id)->retries()` |

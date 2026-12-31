@@ -11,6 +11,7 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Pages\CheckoutElements;
 use JonoBuilds\StripeFake\Pages\Pages;
 use JonoBuilds\StripeFake\Pages\StripeJs;
+use PHPUnit\Framework\Assert;
 use ReflectionProperty;
 use SensitiveParameter;
 use Stripe\ApiRequestor;
@@ -32,6 +33,9 @@ final class StripeFake
 
     private bool $isDelivering = false;
 
+    /** @var array<string, AccessStory> By subscription. */
+    private array $accessStories = [];
+
     /** @var array<string, self> The other Stripe accounts of your application, by secret key. */
     private array $others = [];
 
@@ -43,6 +47,7 @@ final class StripeFake
         private readonly SetupIntents $setupIntents,
         private readonly Billing $billing,
         private readonly Renewals $renewals,
+        private readonly Inside $inside,
         private readonly SubscriptionSchedules $schedules,
         private readonly Checkout $checkout,
         private readonly PaymentLinks $paymentLinks,
@@ -380,6 +385,7 @@ final class StripeFake
             $setupIntents,
             $billing,
             $renewals,
+            $inside,
             $schedules,
             $checkout,
             $paymentLinks,
@@ -824,6 +830,68 @@ final class StripeFake
     public function subscription(string $id): SubscriptionTimes
     {
         return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $this->schedules, $id);
+    }
+
+    /**
+     * Takes customers through trials, failed renewals, cancellations, refunds and disputes, and fails the test when your application gives access
+     * to somebody who should have none, or the other way round. Each story has a customer of its own.
+     *
+     * Stripe says who has access while a subscription is trialing, active, unpaid or canceled. The rest is up to you, and is not checked until you
+     * say what your application should do.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses
+     *
+     * @param  Closure  $subscribe  Has a new customer subscribe in your application, and returns the ID of the subscription.
+     * @param  Closure  $hasAccess  Whether your application lets a customer in. It gets the IDs of the customer and the subscription.
+     * @param  Closure|null  $deliver  Sends your application its webhooks, after each step.
+     * @param  Closure|null  $travel  Moves the clock of your application to a DateTimeInterface, if it compares dates.
+     * @param  bool|null  $pastDue  Whether a customer keeps access while Stripe retries a failed payment.
+     * @param  bool|null  $refunded  Whether they keep it after a full refund, until the next renewal.
+     * @param  bool|null  $disputed  Whether they keep it during a dispute, and after one that you lost, until the next renewal.
+     * @param  list<string>|null  $stories  Only these, such as ['failed_renewal'].
+     * @return list<AccessStep> Every step, with what your application said.
+     */
+    public function checkAccess(Closure $subscribe, Closure $hasAccess, ?Closure $deliver = null, ?Closure $travel = null, ?bool $pastDue = null, ?bool $refunded = null, ?bool $disputed = null, ?array $stories = null): array
+    {
+        $check = new AccessCheck(
+            fn (string $id, string $name): AccessStory => $this->tellAccessStory($id, $name, $travel),
+            $this->billing->onAnyAccount(...),
+            $subscribe,
+            $hasAccess,
+            $deliver,
+            ['pastDue' => $pastDue, 'refunded' => $refunded, 'disputed' => $disputed],
+            $travel !== null,
+        );
+        $steps = $check->run($stories);
+        $isRight = array_filter($steps, fn (AccessStep $step): bool => $step->isWrong()) === [];
+        if (class_exists(Assert::class)) {
+            Assert::assertTrue($isRight, $isRight ? '' : $check->describe($steps));
+        } elseif (! $isRight) {
+            throw new StripeFakeException($check->describe($steps));
+        }
+
+        return $steps;
+    }
+
+    /**
+     * One of the stories of checkAccess(), a step at a time, for a test that asks the application itself. That is how other languages use it.
+     *
+     * @param  string  $subscription  The ID of a new subscription.
+     * @param  string  $story  'trial', 'cancelled_trial', 'unpaid_trial', 'renewal', 'failed_renewal', 'cancellation', 'refund' or 'dispute'.
+     */
+    public function accessStory(string $subscription, string $story): AccessStory
+    {
+        $begun = $this->accessStories[$subscription] ?? null;
+        if ($begun !== null && $begun->name !== $story) {
+            throw new StripeFakeException("The subscription {$subscription} is in the story '{$begun->name}' already. Begin another one with a new customer.");
+        }
+
+        return $this->accessStories[$subscription] = $begun ?? $this->tellAccessStory($subscription, $story);
+    }
+
+    private function tellAccessStory(string $subscription, string $story, ?Closure $travel = null): AccessStory
+    {
+        return new AccessStory($this->billing, $this->renewals, $this->disputes, $this->inside, $this->events, $this->calendar, $subscription, $story, $travel);
     }
 
     /** What happens to a subscription schedule as time passes: it starts, and its phases end. */
