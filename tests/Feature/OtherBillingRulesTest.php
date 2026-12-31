@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
+use Stripe\Service\Tax\CalculationService;
 
 /* Rules of subscriptions, invoices and tax that were checked in Stripe test mode on 2026-12-31, unless a test says otherwise. */
 
@@ -46,7 +47,7 @@ it('waits for the payment of a new item', function () {
 
     stripe()->invoices->pay(stripe()->subscriptions->retrieve($subscription->id)->latest_invoice, ['payment_method' => savedCard($customer)]);
     expect(array_column(stripe()->subscriptions->retrieve($subscription->id)->items->data, 'id'))->toContain($new->id)->toHaveCount(3)
-        ->and(stripe()->subscriptionItems->delete($new->id, ['payment_behavior' => 'pending_if_incomplete'])->deleted)->toBeTrue();
+        ->and(stripe()->subscriptionItems->delete($new->id, Version::isBefore('2026-02-25.clover') ? [] : ['payment_behavior' => 'pending_if_incomplete'])->deleted)->toBeTrue();
 });
 
 it('has a limit of items', function () {
@@ -64,9 +65,10 @@ it('credits what the balance of the customer paid', function (int $amount, array
     $invoice = stripe()->invoices->create(['customer' => $customer, 'pending_invoice_items_behavior' => 'include'])->id;
     stripe()->invoices->finalizeInvoice($invoice);
     $note = stripe()->creditNotes->create(['invoice' => $invoice, 'amount' => $amount]);
+    $isOlder = Version::isBefore('2025-05-28.basil'); // Without the two fields of the note.
     $after = stripe()->invoices->retrieve($invoice);
 
-    expect([$note->pre_payment_amount, $note->post_payment_amount, $after->status, $after->amount_remaining, stripe()->customers->retrieve($customer)->balance])->toBe($expected)
+    expect([$isOlder ? $expected[0] : $note->pre_payment_amount, $isOlder ? 0 : $note->post_payment_amount, $after->status, $after->amount_remaining, stripe()->customers->retrieve($customer)->balance])->toBe($expected)
         ->and(refusal(fn () => stripe()->creditNotes->create(['invoice' => $invoice, 'amount' => 1001 - $amount])))->toBe([400, null, null]);
 })->with([
     'a part of the rest' => [500, [500, 0, 'open', 100, 0]],
@@ -86,7 +88,7 @@ it('links only a refund of the invoice to its credit note', function () {
     };
     [$invoice, $refund] = $paid();
     [, $other] = $paid();
-    $credit = fn (string $id) => stripe()->creditNotes->create(['invoice' => $invoice, 'amount' => 500] + (Version::isBefore('2025-02-24.acacia') ? ['refund' => $id] : ['refunds' => [['refund' => $id, 'amount_refunded' => 500]]]));
+    $credit = fn (string $id) => stripe()->creditNotes->create(['invoice' => $invoice, 'amount' => 500] + (Version::isBefore('2025-03-31.basil') ? ['refund' => $id] : ['refunds' => [['refund' => $id, 'amount_refunded' => 500]]]));
 
     expect(refusal(fn () => $credit($other))[0])->toBe(400)
         ->and($credit($refund)->total)->toBe(500);
@@ -147,7 +149,7 @@ it('knows what tax IDs look like', function (string $type, string $value, ?strin
     $country === null ? expect(refusal($make))->toBe([400, 'tax_id_invalid', 'value']) : expect($make()->country)->toBe($country);
 })->with([
     ['eu_vat', 'DE123456789', 'DE'], ['eu_vat', 'de 123456789', 'DE'], ['eu_vat', 'EL123456789', 'GR'], ['eu_vat', 'XI123456789', 'GB'], ['eu_vat', 'US123456789', null], ['eu_vat', 'DE12', null],
-    ['de_stn', '123/456/78901', 'DE'], ['de_stn', '!!', null], ['gb_vat', 'XI123456789', null], ['br_cnpj', '01.234.456/5432-10', 'BR'], ['jp_trn', '1234567891234', null], ['za_vat', '1123456789', null],
+    ...(Version::isBefore('2024-12-18.acacia') ? [] : [['de_stn', '123/456/78901', 'DE'], ['de_stn', '!!', null]]), ['gb_vat', 'XI123456789', null], ['br_cnpj', '01.234.456/5432-10', 'BR'], ['jp_trn', '1234567891234', null], ['za_vat', '1123456789', null],
 ]);
 
 it('keeps the lookup key of a price when an update is refused', function () {
@@ -192,7 +194,7 @@ describe('Stripe Tax', function () {
         $id = ($this->calculate)()->id;
 
         expect(refusal(fn () => stripe()->tax->transactions->createFromCalculation(['calculation' => $id, 'reference' => 'a', 'posted_at' => time() + $days * 86400])))->toBe([400, null, 'posted_at']);
-    })->with([-5, 5]);
+    })->with([-5, 5])->skip(fn () => Version::isBefore('2024-06-20'), 'The parameter does not exist in this API version yet.');
 
     // https://docs.stripe.com/api/tax/calculations/retrieve
     it('forgets a calculation after 90 days', function () {
@@ -201,7 +203,7 @@ describe('Stripe Tax', function () {
 
         expect(refusal(fn () => stripe()->tax->calculations->retrieve($id))[0])->toBe(404)
             ->and(refusal(fn () => stripe()->tax->transactions->createFromCalculation(['calculation' => $id, 'reference' => 'a']))[0])->toBe(400);
-    });
+    })->skip(fn () => ! method_exists(CalculationService::class, 'retrieve'), 'This stripe-php cannot read a calculation.');
 
     it('reverses a line once in a reversal, and on the day of that', function () {
         $sale = stripe()->tax->transactions->createFromCalculation(['calculation' => ($this->calculate)()->id, 'reference' => 'a', 'expand' => ['line_items']]);
@@ -211,7 +213,7 @@ describe('Stripe Tax', function () {
 
         expect(refusal(fn () => $reverse([$line, $line])))->toBe([400, null, 'line_items[1][original_line_item]'])
             ->and($reverse([$line])->posted_at)->toBeGreaterThan($sale->posted_at + 2 * 86400);
-    });
+    })->skip(fn () => Version::isBefore('2024-06-20'), 'A transaction has no posted_at in this API version yet.');
 
     it('counts a shipping rate in another currency', function () {
         $rate = stripe()->shippingRates->create(['display_name' => 'Post', 'type' => 'fixed_amount', 'tax_behavior' => 'exclusive', 'fixed_amount' => ['amount' => 100, 'currency' => 'usd', 'currency_options' => ['gbp' => ['amount' => 80]]]])->id;

@@ -56,15 +56,16 @@ it('keeps the rest of a Checkout line that gets another price', function () {
     $rate = stripe()->taxRates->create(['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => false])->id;
     $price = fn (int $amount): string => stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => $amount, 'product_data' => ['name' => 'Desk']])->id;
     $sessions = stripe()->checkout->sessions;
+    $metadata = ['metadata' => ['size' => 'L']];
     $session = $sessions->create([
         'mode' => 'payment', 'ui_mode' => Version::isBefore('2026-03-25.dahlia') ? 'custom' : 'elements', 'return_url' => 'https://example.com', 'expand' => ['line_items'],
-        'line_items' => [['price' => $price(10000), 'quantity' => 2, 'tax_rates' => [$rate], 'metadata' => ['size' => 'L']]],
+        'line_items' => [['price' => $price(10000), 'quantity' => 2, 'tax_rates' => [$rate]] + $metadata],
     ]);
     $changed = $sessions->update($session->id, ['line_items' => [['id' => $session->line_items->data[0]->id, 'price' => $price(12000)]], 'expand' => ['line_items']]);
 
     expect($changed->amount_total)->toBe(28800)
-        ->and($changed->line_items->data[0]->metadata->toArray())->toBe(['size' => 'L']);
-})->skip(fn () => Version::isBefore('2025-08-27'), 'Lines cannot change in this API version.');
+        ->and($changed->line_items->data[0]->toArray())->toMatchArray($metadata);
+})->skip(fn () => Version::isBefore('2026-02-25.clover'), 'Lines cannot change in this API version.');
 
 it('sells nothing of an archived product', function (Closure $sell) {
     $price = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Desk']]);
@@ -131,7 +132,7 @@ it('takes a confirmation token for twelve hours', function () {
 
     expect(refusal(fn () => stripe()->paymentIntents->create(['amount' => 500, 'currency' => 'gbp', 'confirm' => true, 'confirmation_token' => $token, 'automatic_payment_methods' => ['enabled' => true]])))
         ->toBe([400, 'payment_intent_confirmation_token_invalid', null]);
-});
+})->skip(fn () => Version::isBefore('2023-10-16'), 'There are no confirmation tokens in this API version.');
 
 // https://docs.stripe.com/payments/pix/accept-a-payment
 it('ends a payment by Pix that nobody made in time', function () {

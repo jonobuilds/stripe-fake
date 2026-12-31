@@ -537,7 +537,7 @@ it('refuses a portal session that cannot do what it is for', function (Closure $
     [$mine, $other] = [subscribe(), subscribe()];
     $price = $mine->items->data[0]->price;
     $metered = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 5, 'recurring' => ['interval' => 'month', 'usage_type' => 'metered', 'meter' => stripe()->billing->meters->create(['display_name' => 'Calls', 'event_name' => 'calls', 'default_aggregation' => ['formula' => 'sum']])->id], 'product_data' => ['name' => 'Calls']]);
-    $settings = stripe()->billingPortal->configurations->create(['features' => ['payment_method_update' => ['enabled' => true], 'subscription_cancel' => ['enabled' => true], 'subscription_update' => [
+    $settings = stripe()->billingPortal->configurations->create(['business_profile' => ['headline' => 'Tea'], 'features' => ['payment_method_update' => ['enabled' => true], 'subscription_cancel' => ['enabled' => true], 'subscription_update' => [
         'enabled' => true, 'default_allowed_updates' => ['price', 'quantity'], 'products' => [['product' => $price->product, 'prices' => [$price->id]]],
     ]]]);
     $ask = fn () => stripe()->billingPortal->sessions->create(['customer' => $mine->customer, 'configuration' => $settings->id, 'flow_data' => $flow($mine, $other, $metered->id)]);
@@ -550,11 +550,11 @@ it('refuses a portal session that cannot do what it is for', function (Closure $
     'one that ends already' => [fn ($mine) => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => stripe()->subscriptions->update($mine->id, ['cancel_at_period_end' => true])->id]], 'already set to be canceled'],
     'one that is paid by invoice' => [fn ($mine) => ['type' => 'subscription_update', 'subscription_update' => ['subscription' => stripe()->subscriptions->update($mine->id, ['collection_method' => 'send_invoice', 'days_until_due' => 7])->id]], '`collection_method` is not'],
     'one with several products' => [fn ($mine, $other, $metered) => ['type' => 'subscription_update', 'subscription_update' => ['subscription' => stripe()->subscriptions->update($mine->id, ['items' => [['price' => $metered]]])->id]], 'multiple `items`'],
-    'a feature that is off' => [fn () => ['type' => 'customer_update'], '`customer_update` feature is disabled'],
+    ...(Version::isBefore('2026-08-26.dahlia') ? [] : ['a feature that is off' => [fn () => ['type' => 'customer_update'], '`customer_update` feature is disabled']]),
     'no change' => [fn ($mine) => ['type' => 'subscription_update_confirm', 'subscription_update_confirm' => ['subscription' => $mine->id, 'items' => [['id' => $mine->items->data[0]->id, 'quantity' => 1]]]], 'no changes to confirm'],
     'a price that is not offered' => [fn ($mine, $other, $metered) => ['type' => 'subscription_update_confirm', 'subscription_update_confirm' => ['subscription' => $mine->id, 'items' => [['id' => $mine->items->data[0]->id, 'price' => $metered]]]], 'does not include the price'],
     'an unknown coupon' => [fn ($mine) => ['type' => 'subscription_cancel', 'subscription_cancel' => ['subscription' => $mine->id, 'retention' => ['type' => 'coupon_offer', 'coupon_offer' => ['coupon' => 'NOPE']]]], "No such coupon: 'NOPE'"],
-]);
+])->skip(fn () => Version::isBefore('2024-06-20'), 'There are no meters in this API version.');
 
 /** A portal in which a customer may choose from 2 to 5 seats. */
 function seatPortal(Server $server, stdClass $subscription, array $rule = ['enabled' => 'true', 'minimum' => 2, 'maximum' => 5]): string
