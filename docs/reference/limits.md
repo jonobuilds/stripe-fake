@@ -24,7 +24,6 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
 - A charge to a [card that a customer has as a source](/guide/saved-cards#older-cards-and-bank-accounts), with `$client->charges->create()`. Stripe says that card tokens for charges have reached the end of their life, and refused them in every account used for the comparison. No account could show what it does with an older card. A PaymentIntent, a subscription and an invoice take such a card.
 - Resolving a shared payment token for another payment processor, which gets the number of a real card, and Link Agent Wallet.
-
 - `radar_options`, which names a session that only Stripe.js can make.
 - [Rules of Radar](/guide/disputes#rules) for anything but a payment by card, because Stripe does not say how each of them takes part in the others. Attributes that only Stripe knows, such as a risk score, until your test gives them with `radarSees()`.
 
@@ -83,7 +82,6 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Payouts below `/v2` to an account of your own, to crypto wallets and by Pix, and the `receipt_url` of a payout. Stripe has them only in its preview versions of the API, which the released stripe-php does not send.
 - Which hours and time zones Stripe allows as the `start_of_day` of the balance settings. That depends on the country of your account, and accounts in some countries can't set it at all. The fake takes any.
 - Payouts to bank accounts in other countries that are not [Stripe's test accounts](https://docs.stripe.com/global-payouts/testing), in another currency than that of the country, or below its minimum, and outbound payments from Great Britain to another country. Stripe does not document how it refuses them, so the test stops. For the last one, use a payout intent.
-
 - Links and pages of the Stripe App Marketplace on the local server. A test follows an install link with [`agreeToConnect()`](/reference/api/connect#agree-to-connect).
 
 ### Time and delays

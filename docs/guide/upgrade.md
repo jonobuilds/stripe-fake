@@ -1,0 +1,220 @@
+---
+description: Update your tests from stripe-fake 0.14 to 0.15, with the changes that are likely to matter first.
+---
+
+# Upgrade guide
+
+This page is about the step from 0.14 to 0.15. It begins with the changes that most tests can meet. For an older version, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
+
+Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before.
+
+## High impact changes
+
+- [Updating the package](#updating-the-package)
+- [Refunds for fraud block the card](#refunds-for-fraud-block-the-card)
+- [Tests that count all events](#tests-that-count-all-events)
+
+## Medium impact changes
+
+- [Connected accounts that your application makes](#connected-accounts-that-your-application-makes)
+- [Cards from India](#cards-from-india)
+- [Lists leave out customers with a test clock](#lists-leave-out-customers-with-a-test-clock)
+- [PayTo needs a test PayID](#payto-needs-a-test-payid)
+- [Purchases and disputes in Issuing](#purchases-and-disputes-in-issuing)
+- [Outbound payments in Treasury](#outbound-payments-in-treasury)
+
+## Low impact changes
+
+- [Card tokens for customers](#card-tokens-for-customers)
+- [Statement descriptors](#statement-descriptors)
+- [Everything else](#everything-else)
+
+## Upgrading to 0.15 from 0.14 {#upgrade-0-15}
+
+### Updating the package
+
+**Likelihood of impact: high**
+
+Until 1.0, Composer does not go from 0.14 to 0.15 by itself. Ask for the new version, then run your tests:
+
+```bash
+composer require --dev jonobuilds/stripe-fake:^0.15
+```
+
+If you use the [local server](/guide/local-server) from npm, version 0.6.0 is the one with these changes:
+
+```bash
+npm install --save-dev stripe-fake@^0.6
+```
+
+The Rust crate has not changed.
+
+### Refunds for fraud block the card
+
+**Likelihood of impact: high**
+
+A refund with the reason `fraudulent` puts the card on Stripe's block list. A later payment with the same test card, in the same test, is now declined:
+
+```php
+$client->refunds->create(['payment_intent' => $payment->id, 'reason' => 'fraudulent']);
+
+$client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'gbp',
+    'payment_method' => 'pm_card_visa', // [!code --]
+    'payment_method' => 'pm_card_mastercard', // [!code ++]
+    'confirm' => true,
+    'return_url' => 'https://shop.example/thanks',
+]);
+```
+
+Pay with another test card if your test is not about that. [Allow and block lists](/guide/disputes#allow-and-block-lists) has more.
+
+### Tests that count all events
+
+**Likelihood of impact: high**
+
+Stripe sends more events than the fake did, such as `invoice_payment.paid` for every paid invoice and `file.created` for every file. Count the type that your test is about, not all of them:
+
+```php
+expect($stripe->events())->toHaveCount(12); // [!code --]
+
+$paid = array_filter($stripe->events(), fn ($event) => $event->type === 'invoice.paid'); // [!code ++]
+
+expect($paid)->toHaveCount(1); // [!code ++]
+```
+
+With `deliverWebhooks`, name the events that your endpoint listens to in [`types`](/guide/webhooks#sending-every-event).
+
+### Connected accounts that your application makes
+
+**Likelihood of impact: medium**
+
+An account from `accounts->create()` now has the `requirements` that Stripe lists for its country, type and capabilities. Three things can stop a test:
+
+- A login link is refused until the owner has finished onboarding.
+- An account made without a `type` is a standard one, and one without a dashboard has to ask for a capability.
+- In some countries, such as the United Kingdom, `transfers` alone is refused. Ask for `card_payments` as well.
+
+If your test is not about onboarding, finish it before you go on:
+
+```php
+$account = $client->accounts->create(['type' => 'express', 'country' => 'GB']);
+
+$stripe->connectedAccount($account->id)->finishesOnboarding(); // [!code ++]
+
+$client->accounts->createLoginLink($account->id);
+```
+
+When your application fills in everything itself, `charges_enabled` is true a minute later. Call `timePasses('1 minute')` first. See [Onboarding](/guide/connect#onboarding).
+
+### Cards from India
+
+**Likelihood of impact: medium**
+
+`pm_card_in` follows India's rules. A payment waits for the customer, and a subscription begins as `incomplete`:
+
+```php
+$payment = $client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'gbp',
+    'payment_method' => 'pm_card_in',
+    'confirm' => true,
+    'return_url' => 'https://shop.example/thanks',
+]);
+
+$stripe->browser($payment->id)->completesAuthentication(); // [!code ++]
+```
+
+[Cards from India](/guide/saved-cards#cards-from-india) explains what happens to renewals.
+
+### Lists leave out customers with a test clock
+
+**Likelihood of impact: medium**
+
+As at Stripe, a list of subscriptions, invoices and the like leaves out what belongs to a customer with a [test clock](/guide/subscriptions#test-clocks). Filter by the customer or by the clock to get it:
+
+```php
+$client->subscriptions->all(); // [!code --]
+$client->subscriptions->all(['test_clock' => $clock->id]); // [!code ++]
+```
+
+### PayTo needs a test PayID
+
+**Likelihood of impact: medium**
+
+A payment by PayTo needs the name of the customer, and one of Stripe's test PayIDs or accounts. Any other is refused:
+
+```php
+$client->paymentIntents->create([
+    'amount' => 2000,
+    'currency' => 'aud',
+    'allowed_payment_method_types' => ['payto'],
+    'payment_method_data' => [
+        'type' => 'payto',
+        'payto' => ['pay_id' => 'ada@example.com'], // [!code --]
+        'payto' => ['pay_id' => 'ada+succeed@example.com'], // [!code ++]
+        'billing_details' => ['name' => 'Ada Lovelace'],
+    ],
+    'confirm' => true,
+]);
+```
+
+See [PayTo](/guide/payment-methods#payto).
+
+### Purchases and disputes in Issuing
+
+**Likelihood of impact: medium**
+
+A purchase that a spending control stops has the reason `authorization_controls`. It was `spending_controls`.
+
+A dispute needs a reason in its evidence from the start:
+
+```php
+$client->issuing->disputes->create([
+    'transaction' => $transaction->id,
+    'evidence' => ['reason' => 'fraudulent'], // [!code ++]
+]);
+```
+
+### Outbound payments in Treasury
+
+**Likelihood of impact: medium**
+
+The test bank account `pm_usBankAccount` needs a `customer`:
+
+```php
+$client->treasury->outboundPayments->create([
+    'financial_account' => $account->id,
+    'amount' => 1000,
+    'currency' => 'usd',
+    'customer' => $customer->id, // [!code ++]
+    'destination_payment_method' => 'pm_usBankAccount',
+]);
+```
+
+Test money also moves within seconds and not days, as in Stripe's test mode.
+
+### Card tokens for customers
+
+**Likelihood of impact: low**
+
+`source=tok_visa` on a customer stopped the test before. Now it gets the error that Stripe gives to newer accounts. If your account still saves cards from tokens, say so:
+
+```php
+$stripe->acceptsCardTokens(); // [!code ++]
+
+$client->customers->create(['source' => 'tok_visa']);
+```
+
+### Statement descriptors
+
+**Likelihood of impact: low**
+
+A statement descriptor that Stripe refuses is refused, such as an empty one. Leave the parameter out when you have no text for it.
+
+### Everything else
+
+**Likelihood of impact: low**
+
+The rest concerns details that few tests read, such as error codes of single payment methods or the settings of Checkout. The changelog lists [every answer that is different](/reference/changelog#v0-15-0), by area.

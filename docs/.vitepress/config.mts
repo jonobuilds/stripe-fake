@@ -24,6 +24,8 @@ const examples = [
   { text: 'Take a booking for a host', link: '/examples/marketplace' },
   { text: 'Answer a chargeback', link: '/examples/disputes' },
   { text: 'A Laravel checkout and webhook', link: '/examples/laravel' },
+  { text: 'A membership with Laravel Cashier', link: '/examples/cashier' },
+  { text: 'Ideas for Laravel applications', link: '/examples/laravel-ideas' },
 ]
 
 export default defineConfig({
@@ -65,6 +67,14 @@ export default defineConfig({
       { text: `v${version}`, link: `/reference/changelog#v${version.replaceAll('.', '-')}` },
     ],
     sidebar: [
+      {
+        text: 'Prologue',
+        items: [
+          { text: 'Changelog', link: '/reference/changelog' },
+          { text: 'Upgrade guide', link: '/guide/upgrade' },
+          { text: 'Contribution guide', link: `${repository}/blob/main/CONTRIBUTING.md` },
+        ],
+      },
       {
         text: 'First steps',
         items: [
@@ -113,8 +123,23 @@ export default defineConfig({
           { text: 'Webhooks', link: '/guide/webhooks' },
           { text: 'Passing time', link: '/guide/time' },
           { text: 'Connection problems', link: '/guide/connection-problems' },
+        ],
+      },
+      {
+        text: 'Laravel',
+        items: [
           { text: 'Laravel', link: '/guide/laravel' },
-          { text: 'Other languages', link: '/guide/other-languages' },
+          { text: 'Laravel Cashier', link: '/guide/cashier' },
+          { text: 'A membership with Cashier', link: '/examples/cashier' },
+          { text: 'Ideas for Laravel', link: '/examples/laravel-ideas' },
+        ],
+      },
+      {
+        text: 'Other languages',
+        items: [
+          { text: 'Every language', link: '/guide/other-languages' },
+          { text: 'JavaScript and TypeScript', link: '/guide/javascript' },
+          { text: 'Rust', link: '/guide/rust' },
           { text: 'Local server', link: '/guide/local-server' },
           { text: 'Card forms in a browser', link: '/guide/card-forms' },
         ],
@@ -156,11 +181,10 @@ export default defineConfig({
           { text: 'Where Stripe surprises you', link: '/reference/differences' },
           { text: 'What it does not cover', link: '/reference/limits' },
           { text: 'Not confirmed against Stripe', link: '/reference/unconfirmed' },
-          { text: 'Changelog', link: '/reference/changelog' },
         ],
       },
     ],
-    outline: { level: 2, label: 'On this page' },
+    outline: { level: [2, 3], label: 'On this page' },
     search: { provider: 'local' },
     socialLinks: [{ icon: 'github', link: repository }],
     editLink: { pattern: `${repository}/edit/main/docs/:path`, text: 'Improve this page' },

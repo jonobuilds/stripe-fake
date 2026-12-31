@@ -17,7 +17,7 @@ A method that does not fit the state of the object **throws** a [`StripeFakeExce
 The `timePasses` method lets time go by for everything in the fake. Stripe then [does what it does by itself](/guide/time#what-happens-by-itself), such as renewing subscriptions and trying failed payments again:
 
 ```php
-$stripe->timePasses('1 month');
+$stripe->timePasses('32 days');
 ```
 
 ```php [Signature]
@@ -25,6 +25,8 @@ public function timePasses(string $time): void
 ```
 
 `$time` is a number and a unit: `seconds`, `minutes`, `hours`, `days`, `weeks`, `months` or `years`. Anything else **throws** a [`StripeFakeException`](./exceptions#stripe-fake-exception). The clock of your test does not move.
+
+Stripe charges the card for a renewal an hour after the period ends, so go a little further than the renewal itself.
 
 ### hasDelays() <Badge type="info" text="Since 0.14.0" /> {#has-delays}
 

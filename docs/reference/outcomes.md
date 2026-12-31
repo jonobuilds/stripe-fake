@@ -48,6 +48,8 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [Saving a card](/guide/saved-cards#in-the-browser) | `$stripe->browserSetup($id)->savesCard()` |
 | [Saving PayPal or Klarna](/guide/payment-methods#saving-paypal-klarna-and-others) | `$stripe->browserSetup($id)->saves('paypal')` |
 | [Paying on a Checkout page](/guide/checkout) | `$stripe->checkout($id)->completes()` |
+| [Buying more of something there](/guide/checkout#filling-in-the-page) | `$stripe->checkout($id)->choosesQuantity($line->id, 3)` |
+| [Paying there in another currency](/guide/checkout#filling-in-the-page) | `$stripe->checkout($id)->choosesCurrency('eur')` |
 | [Leaving a Checkout page until it expires](/guide/checkout#sessions-that-are-not-paid) | `$stripe->checkout($id)->expires()` |
 | [Opening a payment link](/guide/checkout#payment-links) | `$stripe->openPaymentLink($id)->completes()` |
 | [Finishing onboarding](/guide/connect#onboarding) | `$stripe->connectedAccount($id)->finishesOnboarding()` |
@@ -63,7 +65,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [The number by which a refund can be traced](/guide/refunds#reference-numbers) | `$stripe->lastRefund()->getsReference()` |
 | [A new card from the bank](/guide/saved-cards#cards-that-the-bank-replaces) | `$stripe->renewCard($id, 4, 2031)` |
 | [An AI agent's token that expires](/guide/shared-payments#tokens-that-end-early) | `$stripe->sharedPaymentToken($id)->expires()` |
-| [A month that goes by, with all that is due](/guide/time) | `$stripe->timePasses('1 month')` |
+| [A month that goes by, with all that is due](/guide/time) | `$stripe->timePasses('32 days')` |
 | [A renewal](/guide/subscriptions#renewals) | `$stripe->subscription($id)->renews()` |
 | [A renewal that fails](/guide/subscriptions#renewals) | `$stripe->subscription($id)->failsToRenew()` |
 | [Another try after that](/guide/subscriptions#failed-payments) | `$stripe->subscription($id)->retries()` |

@@ -132,7 +132,15 @@ The colours, fonts and rules in `appearance` are applied, but the elements are p
 
 ### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
 
-The elements speak the languages of Stripe.js. Name one with `Stripe(key, { locale: 'de' })` or `stripe.elements({ locale: 'de' })`. Without it, or with `auto`, they follow the browser. The labels, the amounts and the errors for customers change, and Arabic and Hebrew run from right to left. In English the labels and errors are Stripe's. In the other languages the words are stripe-fake's own, so find a field in a test by its name, such as `input[name="number"]`. Two groups of elements on one page share a language.
+The elements speak the languages of Stripe.js. Name one when you load the script or make the elements:
+
+```js
+const stripe = Stripe('pk_test_shop', { locale: 'de' })
+```
+
+Without a `locale`, or with `auto`, they follow the browser. The labels, the amounts and the errors for customers change, and Arabic and Hebrew run from right to left. Two groups of elements on one page share a language.
+
+In English the labels and errors are Stripe's. In the other languages the words are stripe-fake's own, so find a field in a test by its name, such as `input[name="number"]`.
 
 ### Payment methods
 
@@ -146,7 +154,9 @@ curl http://127.0.0.1:12111/v1/payment_intents -u sk_test_shop: \
 
 The parameter is `payment_method_types` in versions of the API that have no `allowed_payment_method_types`.
 
-In the page, Stripe.js `endive` calls it `allowedPaymentMethodTypes`, and refuses the older `paymentMethodTypes`. The script does too, since 0.14.0. When you name types there and pay with a confirmation token, name them for the payment on your server as well. Stripe refuses the token otherwise.
+In the page, Stripe.js `endive` calls it `allowedPaymentMethodTypes`, and refuses the older `paymentMethodTypes`. The script does too. <Badge type="info" text="Since 0.14.0" />
+
+When you name types there and pay with a confirmation token, name them for the payment on your server as well. Stripe refuses the token otherwise.
 
 Without a card in front, the accordion starts closed, so a test clicks the payment method first.
 
@@ -193,7 +203,7 @@ Afterwards it goes to your `return_url`, or calls `onComplete` when `redirect_on
 
 A session with the `ui_mode` `elements`, or `custom` in older versions, works with `initCheckoutElementsSdk` and `initCheckout`, and with `CheckoutElementsProvider` in React. Your page can show the order, use promotion codes, choose a shipping option, and confirm.
 
-From 0.14.0 on, the customer can also change quantities, add optional items, choose a currency, give a tax ID and pay with a saved card. Automatic tax appears as soon as your page has an address.
+The customer can also change quantities, add optional items, choose a currency, give a tax ID and pay with a saved card. <Badge type="info" text="Since 0.14.0" /> Automatic tax appears as soon as your page has an address.
 
 Every payment method asks the customer in a window here, also those that have a page of their own at Stripe.
 

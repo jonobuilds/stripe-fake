@@ -1,10 +1,11 @@
 ---
 description: What changed in each release of stripe-fake, and which of your tests can need a change.
+outline: 2
 ---
 
 # Changelog
 
-The newest release is at the top. Before you update, read what each release since yours says about answers that are different. Until 1.0, any release can change names and answers.
+The newest release is at the top. Before you update, read the [upgrade guide](/guide/upgrade), and what each release since yours says about answers that are different. Until 1.0, any release can change names and answers.
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
@@ -14,7 +15,7 @@ The local server has its own version on npm. From 0.11.0 on, it is next to the d
 
 stripe-fake 0.15.0 fills gaps in payments, billing and Connect, and adds payment records and rules of Radar. Issuing, Treasury and accounts made with `/v1/accounts` were compared with Stripe test mode for the first time, and so were payment methods of Japan, Singapore, Australia and France.
 
-Some tests that pass on 0.14.0 can need a change. Read "Answers that are different" below before you update, above all if you test refunds for fraud, connected accounts that your application makes, cards from India, PayTo, Issuing or Treasury, or if you count events.
+Some tests that pass on 0.14.0 can need a change. The [upgrade guide](/guide/upgrade) shows the likely ones, with the code to change. "Answers that are different" below has the full list. Read both before you update, above all if you test refunds for fraud, connected accounts that your application makes, cards from India, PayTo, Issuing or Treasury, or if you count events.
 
 ### New
 

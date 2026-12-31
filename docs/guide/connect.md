@@ -112,6 +112,8 @@ $stripe->connectedAccount($account->id)->refusesDocument('verification_document_
 An account can be [paid out to a debit card](https://docs.stripe.com/connect/payouts-debit-cards) as well as to a bank account:
 
 ```php
+$stripe->fundsBecomeAvailable($account->id); // the account needs money first
+
 $card = $client->accounts->createExternalAccount($account->id, ['external_account' => 'tok_visa_debit']);
 
 $client->payouts->create(
@@ -126,7 +128,43 @@ Use [Stripe's test tokens](https://docs.stripe.com/connect/testing). A credit ca
 
 ## Fees and transfers
 
-Application fees, transfers, `transfer_data`, `on_behalf_of`, reversals and payouts move money between the balances. The account that receives a transfer needs the `transfers` capability.
+Take a payment for a seller, keep a fee and send them the rest:
+
+```php
+$seller = $stripe->connectAccount(country: 'GB');
+
+$payment = $client->paymentIntents->create([
+    'amount' => 10000,
+    'currency' => 'gbp',
+    'payment_method' => 'pm_card_visa',
+    'application_fee_amount' => 1500,
+    'transfer_data' => ['destination' => $seller->id],
+    'confirm' => true,
+    'return_url' => 'https://shop.example/thanks',
+]);
+
+$charge = $client->charges->retrieve($payment->latest_charge);
+
+$client->applicationFees->retrieve($charge->application_fee)->amount; // 1500
+```
+
+You can also send money later with a transfer of its own, and take a part of it back:
+
+```php
+$stripe->fundsBecomeAvailable(); // your balance needs the money first
+
+$transfer = $client->transfers->create([
+    'amount' => 1000,
+    'currency' => 'gbp',
+    'destination' => $seller->id,
+]);
+
+$client->transfers->createReversal($transfer->id, ['amount' => 500]);
+```
+
+`on_behalf_of` and payouts of the account work too. The account that receives a transfer needs the `transfers` capability.
+
+### What Stripe makes
 
 A payment with a destination makes three objects:
 
@@ -217,9 +255,12 @@ $client->v2->core->accounts->update($account->id, [
     'configuration' => ['customer' => new stdClass],
 ]);
 
+$card = $client->paymentMethods->attach('pm_card_visa', ['customer_account' => $account->id]);
+
 $client->subscriptions->create([
     'customer_account' => $account->id,
     'items' => [['price' => $price->id]],
+    'default_payment_method' => $card->id,
 ]);
 ```
 

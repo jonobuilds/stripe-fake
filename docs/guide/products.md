@@ -29,7 +29,27 @@ Stripe's rules apply:
 
 ## Several currencies
 
-Prices, coupons and shipping rates can have `currency_options`. The `currency` of a Checkout session, payment link, subscription or preview chooses among them.
+Prices, coupons and shipping rates can have `currency_options`. The `currency` of a Checkout session, payment link, subscription or preview chooses among them:
+
+```php
+$price = $client->prices->create([
+    'currency' => 'gbp',
+    'unit_amount' => 1500,
+    'currency_options' => ['eur' => ['unit_amount' => 1800]],
+    'recurring' => ['interval' => 'month'],
+    'product_data' => ['name' => 'Video plan'],
+]);
+
+$client->subscriptions->create([
+    'customer' => $customer->id,
+    'currency' => 'eur',
+    'items' => [['price' => $price->id]],
+]);
+
+expect($stripe)->toHaveCaptured(1800, 'eur');
+```
+
+Two rules of Stripe apply:
 
 - **A subscription in Checkout** is in the currency of its customer when they have one. Stripe refuses prices without it.
 - **An invoice item** takes its currency from the request, then from its invoice, then from its customer when the price has that currency.

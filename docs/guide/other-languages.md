@@ -114,7 +114,7 @@ stripe.subscription(&id).fails_to_renew("insufficient_funds");
 assert_eq!(stripe.captured("gbp"), 1000);
 ```
 
-There is more about it under [Local server](/guide/local-server#rust), which also covers Laravel Rust.
+[Rust](/guide/rust) has a whole application with its webhooks, subscriptions, Checkout, async-stripe and Laravel Rust.
 
 ## JavaScript and TypeScript
 
@@ -156,6 +156,8 @@ test('a declined card', async () => {
   assert.deepEqual((await fake('DELETE')).problems, []);
 });
 ```
+
+[JavaScript and TypeScript](/guide/javascript) has a setup for Vitest, an Express application, Next.js and Playwright.
 
 ## Python
 

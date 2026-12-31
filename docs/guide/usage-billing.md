@@ -67,7 +67,24 @@ An item can have a `usage_gte` of its own. With `reset_billing_cycle_anchor`, th
 
 ## Alerts <Badge type="info" text="Since 0.15.0" /> {#alerts}
 
-A `billing/alerts` alert sends `billing.alert.triggered` when a customer has used that much, once for each customer. Stripe sends it some time later, and the fake at once. As at Stripe, customers with a test clock get none.
+An alert sends `billing.alert.triggered` when a customer has used that much, once for each customer:
+
+```php
+$client->billing->alerts->create([
+    'title' => '1,000 API calls',
+    'alert_type' => 'usage_threshold',
+    'usage_threshold' => ['gte' => 1000, 'meter' => $meter->id, 'recurrence' => 'one_time'],
+]);
+
+$client->billing->meterEvents->create([
+    'event_name' => 'api_calls',
+    'payload' => ['stripe_customer_id' => $customer->id, 'value' => '1200'],
+]);
+
+$event = $stripe->lastEvent('billing.alert.triggered');
+```
+
+Stripe sends it some time later, and the fake at once. As at Stripe, customers with a test clock get none.
 
 ## Billing credits
 
@@ -92,11 +109,38 @@ As at Stripe, credits only pay for usage that a meter counts, on invoices of a s
 
 ## Usage records
 
-stripe-php releases before 17 can also report usage records.
+stripe-php releases before 17 can also report usage without a meter, for a price with `usage_type=metered`:
+
+```php
+$client->subscriptionItems->createUsageRecord($item->id, ['quantity' => 25, 'timestamp' => time()]);
+```
 
 ## Tiered prices
 
-Graduated and volume prices, flat amounts and `transform_quantity` are charged as Stripe does. The invoice has a line for each tier and for each flat amount.
+With tiers, the price depends on how much a customer buys. Here the first five seats cost £10 each, and every other seat £8:
+
+```php
+$price = $client->prices->create([
+    'currency' => 'gbp',
+    'recurring' => ['interval' => 'month'],
+    'billing_scheme' => 'tiered',
+    'tiers_mode' => 'graduated',
+    'tiers' => [
+        ['up_to' => 5, 'unit_amount' => 1000],
+        ['up_to' => 'inf', 'unit_amount' => 800],
+    ],
+    'product_data' => ['name' => 'Seats'],
+]);
+
+$client->subscriptions->create([
+    'customer' => $customer->id,
+    'items' => [['price' => $price->id, 'quantity' => 8]],
+]);
+
+expect($stripe)->toHaveCaptured(7400, 'gbp');
+```
+
+Volume prices, flat amounts and `transform_quantity` are charged as Stripe does too. The invoice has a line for each tier and for each flat amount.
 
 Two rules of Stripe are easy to miss:
 

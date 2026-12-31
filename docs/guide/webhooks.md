@@ -149,9 +149,9 @@ When nobody connects the destination within seven days, Stripe disables it. This
 Asking for a type that the fake does not build fails with an explanation. Describe the event yourself if you need one:
 
 ```php
-$event = $stripe->customEvent('mandate.updated', [
-    'id' => 'mandate_123',
-    'object' => 'mandate',
-    'status' => 'active',
+$event = $stripe->customEvent('topup.reversed', [
+    'id' => 'tu_123',
+    'object' => 'topup',
+    'status' => 'reversed',
 ]);
 ```

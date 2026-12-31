@@ -21,13 +21,13 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `disputes` | Retrieve, update, list, `close` |  |
 | `three_d_secure/authentications` | Create, retrieve, list, `submit`, `cancel` | [3D Secure without a payment](/guide/payments#3d-secure-without-a-payment). |
 | `reviews` | Retrieve, list, `approve` |  |
-| `balance` | Retrieve | Fees are 0. |
+| `balance` | Retrieve | Fees are 0 until your test names them with [`chargesFees()`](/guide/balance#fees-and-other-currencies). |
 | `balance_transactions` | Retrieve, list |  |
 | `balance_settings` | Retrieve, update |  |
-| `payment_records` | Retrieve, list, `report_payment`, `report_payment_attempt`, `report_payment_attempt_informational`, `report_payment_attempt_guaranteed`, `report_payment_attempt_failed`, `report_payment_attempt_canceled`, `report_refund` | See [Payments made elsewhere](/guide/payment-records). Since 0.15.0. |
-| `payment_attempt_records` | Retrieve, list | Since 0.15.0. |
-| `exchange_rates` | Retrieve, list | The [rates of your test](/guide/balance#reading-exchange-rates). Since 0.15.0. |
-| `country_specs` | Retrieve, list | Stripe's own data. Since 0.15.0. |
+| `payment_records` | Retrieve, list, `report_payment`, `report_payment_attempt`, `report_payment_attempt_informational`, `report_payment_attempt_guaranteed`, `report_payment_attempt_failed`, `report_payment_attempt_canceled`, `report_refund` | See [Payments made elsewhere](/guide/payment-records). <Badge type="info" text="Since 0.15.0" /> |
+| `payment_attempt_records` | Retrieve, list | <Badge type="info" text="Since 0.15.0" /> |
+| `exchange_rates` | Retrieve, list | The [rates of your test](/guide/balance#reading-exchange-rates). <Badge type="info" text="Since 0.15.0" /> |
+| `country_specs` | Retrieve, list | Stripe's own data. <Badge type="info" text="Since 0.15.0" /> |
 | `payouts` | Create, retrieve, update, list, `cancel`, `reverse` |  |
 | `topups` | Create, retrieve, update, list, `cancel` | `source` takes the bank account token `btok_us_verified`, and sends `source.chargeable`. |
 
@@ -38,7 +38,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `payment_methods` | Create, retrieve, update, list, `attach`, `detach` | Cards from test tokens, Stripe's test accounts for direct debits, by name or by number, and types that open another page. |
 | `setup_intents` | Create, retrieve, update, list, `cancel`, `confirm`, `verify_microdeposits` |  |
 | `setup_attempts` | List |  |
-| `mandates` | Retrieve | What a customer agreed to for direct debits, PayPal and others. Since 0.14.0. |
+| `mandates` | Retrieve | What a customer agreed to for direct debits, PayPal and others. <Badge type="info" text="Since 0.14.0" /> |
 | `payment_method_configurations` | Create, retrieve, update, list |  |
 | `payment_method_domains` | Create, retrieve, update, list, `validate` | Always accepted. |
 | `apple_pay/domains` | Create, retrieve, delete, list | Always accepted. |
@@ -78,7 +78,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `invoiceitems` | Create, retrieve, update, delete, list |  |
 | `invoice_payments` | Retrieve, list |  |
 | `invoice_rendering_templates` | Retrieve, list, `archive`, `unarchive` | There are none, because only the Dashboard makes them. |
-| `credit_notes` | Create, retrieve, update, list, `preview`, `lines`, `void` | No PDF. |
+| `credit_notes` | Create, retrieve, update, list, `preview`, `lines`, `void` | The [local server](/guide/local-server#pages-in-a-browser) has the `pdf`. |
 | `quotes` | Create, retrieve, update, list, `computed_upfront_line_items`, `line_items`, `accept`, `cancel`, `finalize`, `pdf` | The PDF is a short one of the fake, not the design of Stripe. |
 | `product_catalog/trial_offers` | Create, retrieve, update, list | From API version 2026-09-30.endive. [They give an item another price for a while](/guide/subscriptions#trial-offers). |
 | `billing/feedback_options` | Create, retrieve, update, list, `deactivate` | From API version 2026-08-26.dahlia. |
@@ -134,7 +134,7 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `radar/early_fraud_warnings` | Retrieve, list |  |
 | `radar/value_lists` | Create, retrieve, update, delete, list | With the [lists that every account has](/guide/disputes#allow-and-block-lists). |
 | `radar/value_list_items` | Create, retrieve, delete, list |  |
-| `radar/payment_evaluations` | Create | Follows the documentation. Since 0.15.0. |
+| `radar/payment_evaluations` | Create | Follows the documentation. <Badge type="info" text="Since 0.15.0" /> |
 
 ## Terminal
 

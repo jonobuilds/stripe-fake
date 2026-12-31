@@ -20,11 +20,13 @@ npm run dev
 
 The [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/) is written by hand in `docs/reference/api`, and a test compares it with the code. Give a new method a "Since" badge with the release that will have it.
 
-With every release, set `version` in `docs/.vitepress/config.mts`, which the site shows in its menu, and add the release notes to the top of `docs/reference/changelog.md`. The version in the menu links to them there.
+With every release, set `version` in `docs/.vitepress/config.mts`, which the site shows in its menu, and add the release notes to the top of `docs/reference/changelog.md`. The version in the menu links to them there. When tests can need a change, write what to do in `docs/guide/upgrade.md`, with the likely changes first.
+
+Also check what is easy to forget: the event types in `docs/reference/webhooks.md`, the notes in `docs/reference/endpoints.md`, and the skill for AI assistants in `resources/boost`.
 
 The Docs workflow publishes the site, and runs by hand from `main`. When `main` already describes work that is not released, give it the commit or branch whose pages to build.
 
-A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details.
+A page about a topic goes in `docs/guide`. Write it for somebody who reads that page only: begin with an introduction, then show a short example before the details. Run every example before you add it. No test covers the pages about Laravel, Cashier, JavaScript, Rust and other languages, so run their examples in a small application when you change them.
 
 ## Local server
 
