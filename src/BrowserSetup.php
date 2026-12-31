@@ -21,6 +21,10 @@ final readonly class BrowserSetup
     public function savesCard(): void
     {
         $setup = $this->start();
+        $card = $this->setups->methodOf($setup);
+        if ($card !== null && TestCards::refusal($card->testCard, takesMoney: false) !== null) {
+            throw new StripeFakeException("Banks always decline {$card->testCard}, so it cannot be saved. Use declines() for that.");
+        }
         $this->setups->succeed($setup);
         $this->setups->announce($setup);
     }

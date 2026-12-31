@@ -93,7 +93,7 @@ npx stripe-fake copy-catalogue stripe-catalogue.json
 npx stripe-fake --catalogue=stripe-catalogue.json
 ```
 
-Every key now begins with them, instead of an empty Stripe. To give them to one test only, send `[["hasCatalogue", "stripe-catalogue.json"]]` to `/_fake` with its key. The server looks for the file from the folder that it was started in.
+Every key now begins with them, instead of an empty Stripe. To give them to one test only, send `[["hasCatalogue", "stripe-catalogue.json"]]` to `/_fake` with its key. The server reads JSON files in the folder that it was started in, and you can also send what is in the file instead of its name.
 
 [Products, lists and search](/guide/products#your-own-products-and-prices) says what the file has, and how to write one yourself.
 
@@ -272,6 +272,8 @@ In the customer portal, as far as its configuration allows, they can:
 - change their tax IDs, and use a promotion code
 - change their plan, at once or at the end of the period with `schedule_at_period_end`
 - pause a subscription at the end of its period with `subscription_pause`, take that back, and resume it early
+
+As at Stripe, a portal session closes after 5 minutes if nobody opens it, and an hour after it was last used. Make a new session each time a customer asks for the portal, and don't keep its `url`.
 
 ### Languages <Badge type="info" text="Since 0.14.0" /> {#languages}
 

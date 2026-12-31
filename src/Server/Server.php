@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Server;
 
+use JonoBuilds\StripeFake\AccountSettings;
+use JonoBuilds\StripeFake\ApiKey;
 use JonoBuilds\StripeFake\ApiVersion;
 use JonoBuilds\StripeFake\Arrivals;
-use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Clock;
 use JonoBuilds\StripeFake\Exceptions\Interrupted;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use JonoBuilds\StripeFake\Form;
 use JonoBuilds\StripeFake\Id;
 use JonoBuilds\StripeFake\Interruption;
 use JonoBuilds\StripeFake\Library;
@@ -75,6 +77,9 @@ final class Server
     /** @var array<string, string> How the webhooks of what a button does arrive, by key. */
     private array $arrivals = [];
 
+    /** @var array<string, list<string>> What went wrong in the server itself, by API key. */
+    private array $faults = [];
+
     /** The key of the example, for who opens the panel without an application. The server itself is the application then. */
     private const EXAMPLE = 'sk_test_made_up_example';
 
@@ -86,9 +91,6 @@ final class Server
     /** @var array<string, StripeFake> By API key. */
     private array $fakes = [];
 
-    /** @var array<string, bool> Whether each takes small amounts, which the library keeps for the whole process. */
-    private array $takesSmallAmounts = [];
-
     /** @var array<string, Webhooks> By API key. */
     private array $webhooks = [];
 
@@ -97,6 +99,9 @@ final class Server
 
     /** @var array<string, float> When something happens by itself for a key, for those whose time runs. */
     private array $alarms = [];
+
+    /** @var array<string, string|null> The request of each key whose answer was lost, when its library sends it once more whatever its settings say. */
+    private array $resent = [];
 
     /**
      * @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with.
@@ -200,8 +205,16 @@ final class Server
 
         try {
             $token = $key;
+            $isResent = ($this->resent[$key] ?? null) === $request->fingerprint();
+            unset($this->resent[$key]);
+            if ($isResent) {
+                return null;
+            }
             foreach (isset($this->fakes[$key]) ? [] : $this->fakes as $platform => $fake) {
                 $key = $fake->gave($token) ? (string) $platform : $key;
+            }
+            if ($key === $token && $path !== '/v2/billing/meter_event_stream') {
+                ApiKey::ensureSecret($key, $request->method, $path, Form::in("http://localhost{$request->target}") + $request->params());
             }
             if ($path === '/_fake' && $request->method === 'DELETE') {
                 return Answer::json(200, ['problems' => $this->forget($key)]);
@@ -217,6 +230,10 @@ final class Server
                 return $this->as($key, fn (StripeFake $fake): Answer => $fake->pages()->file($match[1], $request->headers['stripe-account'] ?? null));
             }
 
+            if ($request->method === 'POST' && $request->body !== '' && str_starts_with($path, '/v1/') && str_starts_with(strtolower($request->headers['content-type'] ?? ''), 'application/json')) {
+                return Answer::error(400, 'invalid_request_error', 'Invalid request (check that your POST content type is application/x-www-form-urlencoded). If you have any questions, we can help at https://support.stripe.com/.');
+            }
+
             Words::hear('');
             $answer = $this->as($key, fn (StripeFake $fake): Answer => $path === '/_fake'
                 ? Answer::json(200, ['result' => $this->callInTime($fake, json_decode($request->body, true, flags: JSON_THROW_ON_ERROR))])
@@ -224,6 +241,8 @@ final class Server
 
             return $request->method === 'POST' && str_starts_with($path, '/v1/test_helpers/issuing/authorizations') ? $this->onceDecided($answer, $request, $key) : $answer;
         } catch (ApiConnectionException|Interrupted) {
+            $this->resent[$key] = $this->fakes[$key]->losesMore() || ! $request->comesAgain() ? null : $request->fingerprint();
+
             return null;
         } catch (JsonException $wrong) {
             return Answer::error(400, 'invalid_request_error', 'The body is not JSON: '.$wrong->getMessage());
@@ -234,16 +253,28 @@ final class Server
         } catch (StripeFakeException $problem) {
             return Answer::error(501, 'stripe_fake_error', $problem->getMessage());
         } catch (Throwable $bug) {
-            return Answer::error(500, 'stripe_fake_error', $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine());
+            // A step of the test that fails already fails the test.
+            return Answer::error(500, 'stripe_fake_error', $path === '/_fake' ? self::describe($bug) : $this->fault($key, $bug));
         }
+    }
+
+    private static function describe(Throwable $bug): string
+    {
+        return $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine();
+    }
+
+    /** An application can catch the answer to a request, so the test hears of it at its end too. */
+    private function fault(string $key, Throwable $bug): string
+    {
+        return $this->faults[$key][] = self::describe($bug);
     }
 
     /** @return list<string> What a test should fail on. */
     private function forget(string $key): array
     {
-        $problems = isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [];
+        $problems = [...isset($this->fakes[$key]) ? $this->fakes[$key]->problems() : [], ...array_map(fn (string $fault): string => "The server failed: {$fault}", $this->faults[$key] ?? [])];
         ($this->webhooks[$key] ?? null)?->forget();
-        unset($this->fakes[$key], $this->takesSmallAmounts[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key]);
+        unset($this->fakes[$key], $this->webhooks[$key], $this->alarms[$key], $this->deeds[$key], $this->asked[$key], $this->arrivals[$key], $this->resent[$key], $this->faults[$key]);
 
         return $problems;
     }
@@ -258,7 +289,7 @@ final class Server
         [$id, $tab, $object] = explode('/', substr($path, strlen(Panel::PATH) + 1), 3) + ['', '', ''];
         $keys = array_map(strval(...), array_keys($this->fakes));
         $own = array_values(array_diff($keys, [self::EXAMPLE]));
-        parse_str($request->method === 'POST' ? $request->body : '', $form);
+        $form = Form::parse($request->method === 'POST' ? $request->body : '');
         if ($request->method === 'POST' && ! hash_equals($this->panelToken, Html::text($form, 'token'))) {
             return Html::say('Nothing was done', 'This page is from before the server started again. Open the panel once more.', Panel::PATH, 'Open the panel', status: 403);
         }
@@ -280,7 +311,7 @@ final class Server
 
         $home = Panel::PATH."/{$id}";
         $webhooks = $this->webhooksOf($key);
-        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $query = Form::in("http://localhost{$request->target}");
         $screen = fn (StripeFake $fake): PanelScreen => $fake->pages()->panel($fake, $webhooks, $this->address, $home, $this->panelToken, $query, $this->deeds[$key] ?? [], $this->asked[$key] ?? [], $this->arrivals[$key] ?? 'in_order', $key === self::EXAMPLE);
         if ($request->method === 'POST') {
             if (Html::text($form, 'do') === 'forget') {
@@ -295,7 +326,7 @@ final class Server
             } catch (StripeFakeException|StripeError $refusal) {
                 $this->notes[$home] = [$refusal->getMessage(), true];
             } catch (Throwable $bug) {
-                $this->notes[$home] = [$bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine(), true];
+                $this->notes[$home] = [self::describe($bug), true];
             }
 
             return Html::go($request->target);
@@ -513,7 +544,7 @@ final class Server
         Words::hear($request->headers['accept-language'] ?? '');
         foreach ($this->fakes as $key => $fake) {
             if ($fake->pages()->at($path) !== null) {
-                parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+                $query = Form::in("http://localhost{$request->target}");
                 try {
                     return $this->as((string) $key, function (StripeFake $fake) use ($path, $request, $query): Answer {
                         $fake->catchUp(); // Such as a Checkout page that has expired since.
@@ -522,7 +553,7 @@ final class Server
                         return $page === null ? $this->gone() : $page($request->method, $query, $request->params());
                     });
                 } catch (Throwable $bug) {
-                    return Html::say('stripe-fake has a problem', $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine(), status: 500);
+                    return Html::say('stripe-fake has a problem', $this->fault((string) $key, $bug), status: 500);
                 }
             }
         }
@@ -551,7 +582,7 @@ final class Server
         } catch (JsonException|StripeFakeException $problem) {
             return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => $problem->getMessage()]], JSON_THROW_ON_ERROR), $headers);
         } catch (Throwable $bug) {
-            return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => $bug::class.': '.$bug->getMessage().' in '.basename($bug->getFile()).':'.$bug->getLine()]], JSON_THROW_ON_ERROR), $headers);
+            return new Answer(200, json_encode(['error' => ['type' => 'api_error', 'code' => 'stripe_fake_problem', 'message' => isset($key) ? $this->fault($key, $bug) : self::describe($bug)]], JSON_THROW_ON_ERROR), $headers);
         }
     }
 
@@ -657,12 +688,11 @@ final class Server
     private function as(string $key, callable $code): mixed
     {
         $fake = $this->fakeOf($key);
-        ChargeLimits::acceptSmall($this->takesSmallAmounts[$key] ?? false);
+        $settings = AccountSettings::use($fake->settings());
         $clock = Clock::use($fake->clock());
         try {
             return $code($fake);
         } finally {
-            $this->takesSmallAmounts[$key] = ChargeLimits::acceptsSmall();
             $this->webhooksOf($key)->gather(); // Also when the answer gets lost.
             $wait = $fake->secondsUntilNext();
             if ($wait === null) {
@@ -671,13 +701,14 @@ final class Server
                 $this->alarms[$key] = microtime(true) + $wait;
             }
             Clock::use($clock);
+            AccountSettings::use($settings);
         }
     }
 
     /** For the control panel, which also shows a request that went wrong. */
     private function askAndRemember(StripeFake $fake, Request $request, #[SensitiveParameter] string $token, string $key): Answer
     {
-        parse_str((string) parse_url("http://localhost{$request->target}", PHP_URL_QUERY), $query);
+        $query = Form::in("http://localhost{$request->target}");
         $remember = function (?int $status, string $answer, string $id = '') use ($request, $key, $query): void {
             $all = $this->asked[$key] ?? [];
             $this->asked[$key] = [...array_slice($all, 1 - Asked::MOST), new Asked(($all === [] ? 0 : end($all)->number) + 1, Clock::now(), $request->method, (string) parse_url("http://localhost{$request->target}", PHP_URL_PATH), $request->params() + $query, $status, $answer, $id)];
@@ -746,9 +777,33 @@ final class Server
             if ($method === null || ! $method->isPublic() || $method->isStatic() || $method->isConstructor() || str_contains((string) $method->getDocComment(), '@internal')) {
                 throw new StripeFakeException('There is no public method '.json_encode($name).' on '.get_debug_type($on).'.');
             }
+            $this->ensureCanBeSent($method, $step);
             $on = $method->invokeArgs($on, $step);
         }
 
         return $on;
+    }
+
+    /**
+     * A function is something that only a test in PHP can give, and a file belongs to the folder that the server was started in.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private function ensureCanBeSent(ReflectionMethod $method, array $given): void
+    {
+        foreach ($method->getParameters() as $place => $parameter) {
+            $value = $given[$parameter->getName()] ?? $given[$place] ?? null;
+            if (preg_match('/\\b(callable|Closure)\\b/', (string) $parameter->getType()) === 1 && ! is_bool($value) && ($value !== null || ! $parameter->allowsNull())) {
+                throw new StripeFakeException("{$method->getName()}() takes a function of PHP, so it cannot be used from the local server.");
+            }
+        }
+        $file = $method->getName() === 'hasCatalogue' ? $given['catalogue'] ?? $given[0] ?? null : null;
+        if (! is_string($file)) {
+            return;
+        }
+        $found = realpath($file);
+        if ($found !== false && (! str_starts_with($found, getcwd().DIRECTORY_SEPARATOR) || ! str_ends_with($found, '.json'))) {
+            throw new StripeFakeException('The server only reads a catalogue from a JSON file in the folder that it was started in. You can also send what is in the file.');
+        }
     }
 }

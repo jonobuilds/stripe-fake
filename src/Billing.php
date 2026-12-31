@@ -519,9 +519,12 @@ final class Billing
      *
      * @link https://docs.stripe.com/invoicing/integration/programmatic-credit-notes
      */
-    public function credit(Invoice $invoice, int $amount, Invoice $before): void
+    public function credit(Invoice $invoice, int $amount, Invoice $before, ?Record $note = null): void
     {
-        $invoice->credit($amount);
+        $returned = $invoice->credit($amount);
+        if ($returned > 0 && $note !== null) {
+            $note->values['customer_balance_transaction'] ??= $this->creditCustomer($invoice, $returned, $note->id)->id;
+        }
         $rest = $invoice->status === 'open' ? $invoice->leaveIfTooSmall() : 0;
         if ($invoice->status !== 'open' || $invoice->rest() > 0) {
             $this->events->changed('invoice.updated', $before, $invoice);
@@ -572,10 +575,10 @@ final class Billing
         if ($subscription->goal !== null && $invoice->status !== 'paid') {
             return; // It can still be paid. Checked in Stripe test mode on 2026-12-28.
         }
-        $isLatest = $subscription->latestInvoice === $invoice || ($subscription->status === 'unpaid' && $this->since($invoice) === []);
+        $isLatest = $subscription->latestInvoice === $invoice || ($subscription->status === 'unpaid' && $this->since($invoice) === []) || $this->wasOnlyLate($subscription, $invoice);
         if ($isLatest && $subscription->pendingUpdate !== null) {
             $this->goOn($subscription, $invoice);
-        } elseif ($isLatest && $subscription->status === 'unpaid' && $invoice->status === 'void' && $this->isStillUnpaid($invoice)) {
+        } elseif ($isLatest && in_array($subscription->status, ['past_due', 'unpaid'], true) && $invoice->status === 'void' && $this->isStillUnpaid($invoice)) {
             return;
         } elseif ($isLatest && ! $subscription->hasEnded()) {
             $previous = clone $subscription;
@@ -630,6 +633,15 @@ final class Billing
         return array_values(array_filter(array_slice($all, (int) array_search($invoice, $all, true) + 1), fn (Invoice $one): bool => $one->status !== 'void'));
     }
 
+    /** Whether an older invoice that was sent is paid, and the customer still has time for the latest one. Checked in Stripe test mode on 2026-12-31. */
+    private function wasOnlyLate(Subscription $subscription, Invoice $paid): bool
+    {
+        $latest = $subscription->latestInvoice;
+
+        return $subscription->status === 'past_due' && $paid->overdueSince !== null && $paid->status === 'paid'
+            && $latest !== null && $latest->isSent() && ($latest->isDraft() || $latest->overdueSince === null);
+    }
+
     /**
      * Whether an older invoice decides that a subscription stays unpaid when its latest one is voided. The first one from there back that
      * is paid or given up makes it active, and one that Stripe has stopped trying does not. No account with that setting was at hand.
@@ -642,7 +654,7 @@ final class Billing
             if ($invoice->subscription !== $voided->subscription) {
                 continue;
             }
-            if ($invoice->status === 'open' && $invoice->attemptCount > 0 && $invoice->nextAttemptAt === null) {
+            if ($invoice->status === 'open' && $invoice->attemptCount > 0 && ($invoice->nextAttemptAt === null || $voided->subscription?->status === 'past_due')) {
                 return true;
             }
             if (in_array($invoice->status, ['paid', 'uncollectible'], true)) {

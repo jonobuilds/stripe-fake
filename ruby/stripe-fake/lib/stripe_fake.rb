@@ -37,13 +37,12 @@ class StripeFake
     return fake unless block_given?
 
     begin
-      result = yield fake
-    rescue Exception # The test has failed already, so what it planned may well not have happened.
-      fake.send(:forget)
+      yield fake
+    rescue Exception => error # The test has failed already, so what it planned may well not have happened.
       raise
+    ensure # Also after a +return+ or a +break+ in the block.
+      error ? fake.send(:forget) : fake.finish
     end
-    fake.finish
-    result
   end
 
   def initialize(url)
@@ -145,7 +144,10 @@ class StripeFake
     def requires_action = step("requiresAction")
 
     # Stripe takes the money, but the answer never reaches your application.
-    def succeeds_but_loses_response = step("succeedsButLosesResponse")
+    #
+    # +times+ is how many answers get lost. stripe-ruby tries again as often as its +max_network_retries+ says, and then
+    # gets the saved answer. With its 2 retries, 3 loses them all.
+    def succeeds_but_loses_response(times = nil) = step("succeedsButLosesResponse", *times)
   end
 
   # The customer, whose bank asks them to approve a payment.

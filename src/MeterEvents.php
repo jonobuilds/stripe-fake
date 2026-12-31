@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use SensitiveParameter;
 
 /**
  * The endpoints below /v2 with which an application reports usage. They count for the same meters as those below /v1.
@@ -114,7 +115,7 @@ final class MeterEvents implements Endpoints
         $given = JsonInput::read($request, $version, self::PATH.'meter_event_adjustments');
         $cancel = is_array($given['cancel'] ?? null) ? $given['cancel'] : [];
         $identifier = is_string($cancel['identifier'] ?? null) ? $cancel['identifier'] : '';
-        if ($this->meters->isReported($request->account(), $identifier)) {
+        if ($this->meters->canTakeBack($request->account(), $identifier)) {
             $this->meters->takeBack($request->account(), $identifier);
         }
         if (! $this->meters->isTakenBack($request->account(), $identifier)) {
@@ -137,6 +138,12 @@ final class MeterEvents implements Endpoints
         return new Response(200, Specification::complete('v2.billing.meter_event_session', [
             'id' => Id::make('mtras_test'), 'object' => 'v2.billing.meter_event_session', 'authentication_token' => $token, 'created' => JsonInput::moment(Clock::now()), 'expires_at' => JsonInput::moment($ends),
         ], $version));
+    }
+
+    /** Whether a key is the token of one of its sessions. */
+    public function isToken(#[SensitiveParameter] string $key): bool
+    {
+        return isset($this->tokens['Bearer '.ApiKey::from($key)->redacted]);
     }
 
     /**

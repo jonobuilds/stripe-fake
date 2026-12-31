@@ -7,7 +7,6 @@ use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
 use JonoBuilds\StripeFake\Tests\Version;
 use Stripe\Exception\InvalidRequestException;
-use Stripe\PromotionCode;
 
 /*
  * What a customer enters on the page of Checkout. What Stripe makes of it is compared in tests/Contract/PageStories.php.
@@ -16,17 +15,6 @@ use Stripe\PromotionCode;
 beforeEach(function (): void {
     $this->fake = StripeFake::install();
 });
-
-/**
- * @param  array<string, mixed>  $extra
- * @param  array<string, mixed>  $coupon
- */
-function promotionCode(array $extra = [], array $coupon = ['percent_off' => 25]): PromotionCode
-{
-    $id = stripe()->coupons->create($coupon + ['duration' => 'forever'])->id;
-
-    return stripe()->promotionCodes->create($extra + (Version::isBefore('2025-09-30.clover') ? ['coupon' => $id] : ['promotion' => ['type' => 'coupon', 'coupon' => $id]]));
-}
 
 /** @param  array<string, mixed>  $extra */
 function pageWithCodes(array $extra = []): string
@@ -104,12 +92,12 @@ it('says why a customer cannot use a promotion code', function (Closure $do, str
         stripe()->paymentIntents->create(confirmed(savedCard($customer = customer()), ['customer' => $customer]));
 
         return [pageWithCodes(['customer' => $customer]), promotionCode(['restrictions' => ['first_time_transaction' => true]])->code];
-    }, 'is for the first payment'],
+    }, 'has prior transactions'],
     'a first invoice of nothing' => [function () {
         stripe()->subscriptions->create(['customer' => $customer = customer(), 'items' => [['price' => monthly()]], 'trial_period_days' => 7]);
 
         return [pageWithCodes(['customer' => $customer]), promotionCode(['restrictions' => ['first_time_transaction' => true]])->code];
-    }, 'is for the first payment'],
+    }, 'has prior transactions'],
     'no field for codes' => [fn () => [session()->id, promotionCode()->code], 'has no field for a promotion code'],
     'another currency' => [fn () => [pageWithCodes(), promotionCode(coupon: ['amount_off' => 100, 'currency' => 'usd'])->code], 'is in usd'],
     'another product' => [fn () => [pageWithCodes(), promotionCode(coupon: ['percent_off' => 10, 'applies_to' => ['products' => [stripe()->products->create(['name' => 'Cup'])->id]]])->code], 'for other products'],
@@ -375,7 +363,7 @@ it('counts no void invoice as a first payment', function (): void {
     $code = promotionCode(['restrictions' => ['first_time_transaction' => true]])->code;
     $page = $this->fake->checkout($id = pageWithCodes(['customer' => $customer]));
 
-    expect(fn () => $page->entersPromotionCode($code))->toThrow(StripeFakeException::class, 'is for the first payment');
+    expect(fn () => $page->entersPromotionCode($code))->toThrow(StripeFakeException::class, 'has prior transactions');
 
     stripe()->invoices->finalizeInvoice($invoice);
     stripe()->invoices->voidInvoice($invoice);

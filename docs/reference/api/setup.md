@@ -74,7 +74,7 @@ public function respondTo(string $method, string $path, array $body, int $status
 | `$body` | The JSON that Stripe would answer, as an array. |
 | `$status` | The HTTP status. stripe-php throws an exception for 400 and above. |
 
-The answer stays for the rest of the test. A second call for the same method and path replaces it.
+The answer stays for the rest of the test. A second call for the same method and path replaces it. A test fails when it was never used and your application asked for nearly the same path, such as `/v1/coupons` instead of `/v1/coupon`.
 
 **Throws** [`StripeFakeException`](./exceptions#stripe-fake-exception) when the path could never match.
 

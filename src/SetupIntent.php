@@ -69,6 +69,9 @@ final class SetupIntent
     /** The subscription that needs this card. */
     public ?Subscription $subscription = null;
 
+    /** Whether a Checkout Session asked for it, which then ends it. */
+    public bool $isOfCheckout = false;
+
     /** @param  array{enabled: bool, allow_redirects: string}|null  $automaticPaymentMethods */
     public function __construct(
         public readonly string $usage,

@@ -315,7 +315,7 @@ final class ScheduleStories
         $item = ['price' => $price, 'quantity' => $extra['quantity'] ?? 1];
         unset($extra['quantity']);
 
-        return ['items' => [$item]] + $extra + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
+        return $extra + ['items' => [$item]] + (Version::isBefore('2025-07-30.basil') ? ['iterations' => 1] : ['duration' => ['interval' => 'month', 'interval_count' => 1]]);
     }
 
     /**

@@ -227,6 +227,14 @@ func (p part) call(step ...any) json.RawMessage {
 	return p.fake.Call(p.first, step)
 }
 
+// given has the first of the arguments that somebody may leave out.
+func given[T any](values []T) []any {
+	if len(values) == 0 {
+		return nil
+	}
+	return []any{values[0]}
+}
+
 // NextConfirmation is how the next payment ends. See [Fake.NextConfirmation].
 type NextConfirmation struct{ part }
 
@@ -243,9 +251,12 @@ func (n NextConfirmation) RequiresAction() {
 }
 
 // SucceedsButLosesResponse lets Stripe take the money, but the answer never reaches your application.
-func (n NextConfirmation) SucceedsButLosesResponse() {
+//
+// times is how many answers get lost, and 1 when you leave it out. stripe-go tries again as often as its
+// MaxNetworkRetries says, and then gets the saved answer. With its 2 retries, 3 loses them all.
+func (n NextConfirmation) SucceedsButLosesResponse(times ...int) {
 	n.fake.t.Helper()
-	n.call("succeedsButLosesResponse")
+	n.call(append([]any{"succeedsButLosesResponse"}, given(times)...)...)
 }
 
 // Browser is the customer, whose bank asks them to approve a payment. See [Fake.Browser].
@@ -299,10 +310,10 @@ func (s Subscription) Ends() {
 // Checkout is the page of a Checkout session. See [Fake.Checkout].
 type Checkout struct{ part }
 
-// Completes pays with a Visa card.
-func (c Checkout) Completes() {
+// Completes pays with a Visa card, or with another test card such as pm_card_mastercard.
+func (c Checkout) Completes(card ...string) {
 	c.fake.t.Helper()
-	c.call("completes")
+	c.call(append([]any{"completes"}, given(card)...)...)
 }
 
 // Declines makes the bank refuse the customer's card.

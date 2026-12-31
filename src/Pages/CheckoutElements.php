@@ -7,6 +7,7 @@ namespace JonoBuilds\StripeFake\Pages;
 use JonoBuilds\StripeFake\CardDecline;
 use JonoBuilds\StripeFake\ChargeLimits;
 use JonoBuilds\StripeFake\Checkout;
+use JonoBuilds\StripeFake\Discount;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\InvoiceItem;
 use JonoBuilds\StripeFake\Library;
@@ -149,18 +150,9 @@ final readonly class CheckoutElements
         $takesMoney = $this->checkout->takesMoney($session->id);
         $card = $this->checkout->testCardOf($session->id, $way);
         $planned = TestCards::isKnown($card) ? TestCards::onPage($card, $takesMoney) : null;
-        if ($planned?->outcome === Outcome::Declines) {
-            $code = $planned->code ?? 'generic_decline';
-            if ($takesMoney) {
-                $this->checkout->decline($session->id, $code, $details);
-            } else {
-                $this->checkout->failToSave($session->id, $way, $code, $details);
-            }
-
-            return ['error' => ForBrowser::error(CardDecline::error($code)), 'session' => $this->show($session)];
-        }
+        $code = $planned?->outcome === Outcome::Declines ? $planned->code ?? 'generic_decline' : null;
         $answer = Html::text($asked, 'answer');
-        if (($asked['approved'] ?? false) !== true && (CardForm::needsApproval($card, $takesMoney) || $this->checkout->wantsAnswer($session->id, $card))) {
+        if ($code === null && ($asked['approved'] ?? false) !== true && (CardForm::needsApproval($card, $takesMoney) || $this->checkout->wantsAnswer($session->id, $card))) {
             if ($answer === '') {
                 return ['approve' => TestCards::isKnown($card) ? PaymentTypes::CARD : CardForm::nameOf($way), 'what' => $takesMoney ? Words::in('To pay: {amount}', ['amount' => Html::money($this->checkout->basketOf($session->id)->total(), $session->text('currency') ?? '')]) : Words::in('To save it for later payments.')];
             }
@@ -173,6 +165,17 @@ final readonly class CheckoutElements
 
                 return ['error' => ForBrowser::error(['type' => 'invalid_request_error', 'code' => 'payment_intent_authentication_failure']), 'session' => $this->show($session)];
             }
+        }
+
+        $code ??= TestCards::isKnown($card) ? TestCards::refusal($card, $takesMoney) : null;
+        if ($code !== null) {
+            if ($takesMoney) {
+                $this->checkout->decline($session->id, $code, $details);
+            } else {
+                $this->checkout->failToSave($session->id, $way, $code, $details);
+            }
+
+            return ['error' => ForBrowser::error(CardDecline::error($code)), 'session' => $this->show($session)];
         }
 
         return $this->complete($session, $way, $details);
@@ -425,7 +428,9 @@ final readonly class CheckoutElements
         foreach ($basket->discounts as $discount) {
             $off += $discount->isOnce() ? 0 : $discount->of($subtotal, $basket->currency());
         }
-        [$onTop, $inside] = self::taxes($basket->breakdown()['taxes']);
+        // Without what is sold once, and what is taken off once.
+        $later = $basket->recurring()->with(array_values(array_filter($basket->discounts, fn (Discount $discount): bool => ! $discount->isOnce())), $basket->rates, 0);
+        [$onTop, $inside] = self::taxes($later->breakdown()['taxes']);
         $wanted = $this->checkout->subscriptionDataOf($session->id);
         $days = Html::number($wanted, 'trial_period_days');
         $end = Html::number($wanted, 'trial_end');

@@ -116,8 +116,14 @@ final readonly class CheckoutScreen
 
                 return $this->show($session, $form);
             case 'approve':
-                return $this->complete($session, Html::text($form, 'method'), $form);
+                $this->ensureFilledIn($session, $form);
+                $method = $this->chosen($session, $form);
+                $code = TestCards::isKnown($method) ? TestCards::refusal($method, $this->checkout->takesMoney($session->id)) : null;
+
+                return $code === null ? $this->complete($session, Html::text($form, 'method'), $form) : $this->decline($session, Html::text($form, 'method'), $code, $form);
             case 'refuse':
+                $this->chosen($session, $form);
+
                 return $this->refuse($session, Html::text($form, 'method'), $form);
             default:
                 return $this->pay($session, $form);
@@ -174,20 +180,37 @@ final readonly class CheckoutScreen
         $takesMoney = $this->checkout->takesMoney($session->id);
         $planned = TestCards::isKnown($card) ? TestCards::onPage($card, $takesMoney) : null;
         if ($planned?->outcome === Outcome::Declines) {
-            $code = $planned->code ?? 'generic_decline';
-            if ($takesMoney) {
-                $this->checkout->decline($session->id, $code, $this->details($session, $form));
-            } else {
-                $this->checkout->failToSave($session->id, $method, $code, $this->details($session, $form));
-            }
-
-            return $this->show($session, $form, Words::language() === 'en' ? CardDecline::onPage($code) : CardDecline::error($code)['message']);
+            return $this->decline($session, $method, $planned->code ?? 'generic_decline', $form);
         }
         if (CardForm::needsApproval($card, $takesMoney) || $this->checkout->wantsAnswer($session->id, $card)) {
             return CardForm::approve($card, $takesMoney ? Words::in('To pay: {amount}', ['amount' => $this->total($session)]) : Words::in('To save it for later payments.'), Html::hidden(['method' => $method] + array_diff_key($form, ['do' => 1, 'number' => 1, 'cvc' => 1])), $takesMoney);
         }
 
         return $this->complete($session, $method, $form);
+    }
+
+    /**
+     * The card or other way to pay that the customer chose before their bank asked them.
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function chosen(Record $session, array $form): string
+    {
+        $method = $this->checkout->testCardOf($session->id, Html::text($form, 'method'));
+
+        return TestCards::isKnown($method) || RedirectMethods::isKnown($method) || TestBankAccounts::isNamed($method) ? $method : throw new Refused('Choose how to pay first.');
+    }
+
+    /** @param  array<array-key, mixed>  $form */
+    private function decline(Record $session, string $method, string $code, array $form): Answer
+    {
+        if ($this->checkout->takesMoney($session->id)) {
+            $this->checkout->decline($session->id, $code, $this->details($session, $form));
+        } else {
+            $this->checkout->failToSave($session->id, $method, $code, $this->details($session, $form));
+        }
+
+        return $this->show($session, $form, Words::language() === 'en' ? CardDecline::onPage($code) : CardDecline::error($code)['message']);
     }
 
     /** @param  array<array-key, mixed>  $form */

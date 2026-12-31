@@ -356,9 +356,11 @@ fn a_year_goes_by_and_a_refund_fails() {
 | --- | --- |
 | `url`, `key` | The address and the secret key for your application. |
 | `create`, `get` | Make something at Stripe, or read it. |
-| `next_confirmation()` | `declines`, `requires_action`, `succeeds_but_loses_response` |
+| `next_confirmation()` | `declines`, `requires_action`, `succeeds_but_loses_response`, or `succeeds_but_loses_responses(times)` for several |
+| `browser(payment_intent)` | `completes_authentication`, `fails_authentication` |
 | `subscription(id)` | `renews`, `fails_to_renew`, `trial_ends`, `days_pass`, `ends` |
-| `checkout(id)` | `completes`, `declines`, `expires` |
+| `checkout(id)` | `completes`, `completes_with(card)`, `declines`, `expires` |
+| `time_passes("32 days")` | Lets time go by, with everything that is due in it. |
 | `last_event(type)` | `signed_with` returns the `payload` and `signature`. |
 | `send_webhooks_to`, `webhooks`, `retry_webhooks` | Send webhooks to your application, and tell how each went. |
 | `captured`, `times_captured`, `refunded`, `times_refunded` | The money of the test. |

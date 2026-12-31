@@ -45,7 +45,7 @@ final readonly class Basket
     /** The same, sent in this way. */
     public function sentWith(Record $rate): self
     {
-        return new self($this->lines, $this->discounts, $this->rates, $this->extras, ShippingRates::amount($rate, $this->currency()), $this->off, $this->automaticTax, $rate);
+        return new self($this->lines, $this->discounts, $this->rates, $this->extras, ShippingRates::amount($rate, $this->currency()) ?? 0, $this->off, $this->automaticTax, $rate);
     }
 
     /** @return array<string, mixed>|null What a session or an invoice shows about sending it. */
@@ -63,6 +63,12 @@ final readonly class Basket
             'amount_total' => $this->shipping + array_sum(array_column($onTop, 'amount')),
             'shipping_rate' => $this->shippingRate->id,
         ];
+    }
+
+    /** @return array<string, mixed> What else a line shows, such as its metadata. */
+    public function extrasOf(InvoiceLine $line): array
+    {
+        return $this->extras[$line->id] ?? [];
     }
 
     /** @return list<array<string, mixed>> */
@@ -84,6 +90,7 @@ final readonly class Basket
                 $lines[] = $line;
             } elseif ($keepsFree) {
                 $free = new InvoiceItem($line->item->customer, $line->item->price, $line->item->quantity, 0, $line->item->account);
+                $free->isInTrial = true;
                 $free->description = $line->item->description;
                 $free->taxRates = $line->item->taxRates;
                 $free->discounts = $line->item->discounts;
@@ -163,9 +170,8 @@ final readonly class Basket
                 $lines[] = $line;
             } elseif ($quantity > 0 && $line->item instanceof InvoiceItem) {
                 $item = clone $line->item;
-                $isFree = $item->amount === 0 && $item->price->total($item->quantity) !== 0; // In a trial.
                 $item->quantity = $quantity;
-                $item->amount = $isFree ? 0 : $item->price->total($quantity);
+                $item->amount = $item->isInTrial ? 0 : $item->price->total($quantity);
                 $lines[] = InvoiceLine::ofItem($item, $line->id);
             }
         }
@@ -238,14 +244,13 @@ final readonly class Basket
         $lines = array_map(function (InvoiceLine $line) use ($currency): InvoiceLine {
             $item = clone $line->item;
             assert($item instanceof InvoiceItem);
-            $isFree = $item->amount === 0 && $item->price->total($item->quantity) !== 0;
             $item->price = $item->price->in($currency) ?? $item->price;
-            $item->amount = $isFree ? 0 : $item->price->custom['preset'] ?? $item->price->total($item->quantity);
+            $item->amount = $item->isInTrial ? 0 : $item->price->custom['preset'] ?? $item->price->total($item->quantity);
 
             return InvoiceLine::ofItem($item, $line->id);
         }, $this->lines);
 
-        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shippingRate === null ? $this->shipping : ShippingRates::amount($this->shippingRate, $currency), automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
+        return new self($lines, $this->discounts, $this->rates, $this->extras, $this->shippingRate === null ? $this->shipping : ShippingRates::amount($this->shippingRate, $currency) ?? 0, automaticTax: $this->automaticTax, shippingRate: $this->shippingRate);
     }
 
     /** @return array<array-key, mixed>|null Between which quantities the customer can choose, or null when they cannot. */

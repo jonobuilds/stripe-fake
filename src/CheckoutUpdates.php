@@ -126,7 +126,12 @@ trait CheckoutUpdates
             if (! $this->reader->isSoldIn($one, $currency, $session->account)) {
                 throw StripeError::refusedValue("The Checkout Session is in {$currency}, and this price is not.", "line_items[{$place}]");
             }
-            $kept = $known === null ? [] : ['quantity' => $known->items()[0]->quantity];
+            // Another price keeps the rest of the line. Checked in Stripe test mode on 2026-12-31.
+            $kept = $known === null ? [] : array_filter([
+                'quantity' => $known->items()[0]->quantity,
+                'tax_rates' => array_column($known->items()[0]->taxRates, 'id'),
+                ...$known->extrasOf($known->lines[0]),
+            ], fn (mixed $value): bool => $value !== null && $value !== []);
             $basket = $basket->including($this->reader->read([$one + $kept], $session->account, $isTrial, ids: $known === null ? [] : [$known->lines[0]->id], wanted: $currency, first: $place));
         }
         $this->ensureSellable($basket, $session->text('mode') === 'subscription');
@@ -188,6 +193,6 @@ trait CheckoutUpdates
      */
     private static function shippingOptions(array $rates, string $currency): array
     {
-        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id], $rates);
+        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency) ?? 0, 'shipping_rate' => $rate->id], $rates);
     }
 }

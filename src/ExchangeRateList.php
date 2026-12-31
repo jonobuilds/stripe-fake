@@ -65,7 +65,7 @@ final readonly class ExchangeRateList implements Endpoints
             $from === $to => 1.0,
             $given !== null => (float) $given,
             $back !== null => 1 / (float) $back,
-            Settlement::knows($from) && Settlement::knows($to) => (float) Settlement::between($from, $to) * 10 ** (ChargeLimits::places($from) - ChargeLimits::places($to)),
+            AccountSettings::current()->settlement->knows($from) && AccountSettings::current()->settlement->knows($to) => (float) AccountSettings::current()->settlement->between($from, $to) * 10 ** (ChargeLimits::places($from) - ChargeLimits::places($to)),
             default => null,
         };
     }
@@ -106,7 +106,7 @@ final readonly class ExchangeRateList implements Endpoints
     /** @return list<string> */
     private function currencies(): array
     {
-        $all = array_unique([...$this->rates->currencies(), ...Settlement::currencies()]);
+        $all = array_unique([...$this->rates->currencies(), ...AccountSettings::current()->settlement->currencies()]);
         sort($all);
 
         return $all;

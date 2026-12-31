@@ -13,6 +13,7 @@ use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
 use Stripe\Invoice;
 use Stripe\PaymentIntent;
+use Stripe\PromotionCode;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 use Stripe\Subscription;
@@ -374,3 +375,14 @@ function madeBy(string $type, string $currency, array $extra = []): PaymentInten
 }
 
 require_once __DIR__.'/pages.php';
+
+/**
+ * @param  array<string, mixed>  $extra
+ * @param  array<string, mixed>  $coupon
+ */
+function promotionCode(array $extra = [], array $coupon = ['percent_off' => 25]): PromotionCode
+{
+    $id = stripe()->coupons->create($coupon + ['duration' => 'forever'])->id;
+
+    return stripe()->promotionCodes->create($extra + (Version::isBefore('2025-09-30.clover') ? ['coupon' => $id] : ['promotion' => ['type' => 'coupon', 'coupon' => $id]]));
+}

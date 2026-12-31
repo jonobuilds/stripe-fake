@@ -129,7 +129,7 @@ final class Apps implements Endpoints
      */
     public function answer(string $url, bool $agrees, ?string $account, string $country, ?string $returnUrl): ?string
     {
-        parse_str((string) parse_url($url, PHP_URL_QUERY), $asked);
+        $asked = Form::in($url);
         $text = fn (string $name): ?string => is_string($asked[$name] ?? null) && $asked[$name] !== '' ? $asked[$name] : null;
         if (preg_match('#/apps/install/link/(app_\w+)$#', parse_url($url, PHP_URL_PATH) ?: '', $found) === 1) {
             $app = $this->named($found[1]);

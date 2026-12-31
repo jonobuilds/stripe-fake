@@ -39,7 +39,7 @@ final class Entitlements implements Endpoints
                 $this->library, $this->events, 'entitlements.feature', self::FEATURES, 'feat_test', 'id',
                 create: function (array $given, RecordedRequest $request): array {
                     foreach ($this->library->records('entitlements.feature', $request->account()) as $feature) {
-                        if ($feature->text('lookup_key') === ($given['lookup_key'] ?? null)) {
+                        if ($feature->is('active') && $feature->text('lookup_key') === ($given['lookup_key'] ?? null)) { // The key of an archived one is free. Checked in Stripe test mode on 2026-12-31.
                             throw StripeError::rule("The feature {$feature->id} has this lookup_key already.");
                         }
                     }
@@ -94,7 +94,7 @@ final class Entitlements implements Endpoints
      */
     public function follow(Subscription $subscription): void
     {
-        if ($this->library->records('product_feature', $subscription->account) === []) {
+        if (! isset($this->given[$subscription->id]) && $this->library->records('product_feature', $subscription->account) === []) {
             return;
         }
         $before = $this->activeFor($subscription->customer, $subscription->account);
@@ -162,6 +162,9 @@ final class Entitlements implements Endpoints
         $this->product($product, $request);
         $id = is_string($given['entitlement_feature'] ?? null) ? $given['entitlement_feature'] : '';
         $feature = $this->library->record('entitlements.feature', $id, $request->account()) ?? throw StripeError::noSuch(400, 'feature', $id, 'entitlement_feature');
+        if (! $feature->is('active')) {
+            throw StripeError::rule("You can only attach active=true features to a product. Feature entitlement_feature={$id} is inactive.", 'entitlement_feature');
+        }
         foreach ($this->featuresOf($product, $request->account()) as $other) {
             if ($other->values['entitlement_feature'] === $feature) {
                 throw StripeError::rule("The product {$product} has the feature {$id} already.", 'entitlement_feature');
@@ -182,7 +185,7 @@ final class Entitlements implements Endpoints
         foreach ($products as $product) {
             foreach ($this->featuresOf($product, $account) as $attached) {
                 $feature = $attached->values['entitlement_feature'];
-                if ($feature instanceof Record && $feature->is('active')) {
+                if ($feature instanceof Record) { // An archived one too, as long as the product has it. Checked in Stripe test mode on 2026-12-31.
                     $features[$feature->id] = $feature->id;
                 }
             }

@@ -8,6 +8,7 @@
     'use strict';
 
     const RELEASE = '__RELEASE__';
+    const CURRENCIES = '__CURRENCIES__';
     const loadedFrom = document.currentScript && document.currentScript.src ? new URL(document.currentScript.src) : null;
     // A test can also answer the requests to js.stripe.com with this script, and then only the server knows where it is.
     const SERVER = loadedFrom && /^https?:$/.test(loadedFrom.protocol) && !/(^|\.)stripe\.com$/.test(loadedFrom.hostname) ? loadedFrom.origin : '__SERVER__';
@@ -1843,11 +1844,36 @@
                 if (options.amount === undefined || options.currency === undefined) {
                     refuse(options.amount === undefined ? 'Missing value for options: amount should be a number.' : 'Missing value for options: currency should be a string.');
                 }
-                if (!Number.isInteger(options.amount) || typeof options.currency !== 'string') {
-                    refuse(`Invalid value for elements(): with mode ${options.mode}, amount has to be a whole number and currency a code such as usd.`);
-                }
             }
+            this._checkSum(options);
             this._checkTypes(options);
+        }
+
+        /** Compared with Stripe.js on 2026-12-31. */
+        _checkSum(options) {
+            const {clientSecret, mode, amount, currency} = options;
+            if (clientSecret !== undefined) {
+                return;
+            }
+            if (amount !== undefined && mode === undefined) {
+                refuse('Invalid value for elements(): `amount` is only applicable when a `mode` is set.');
+            }
+            if (amount !== undefined && (!Number.isInteger(amount) || amount < 0)) {
+                refuse(`Invalid value for elements(): amount should be a positive amount in the currency's subunit. You specified: ${amount}.`);
+            }
+            if (amount === 0 && mode === 'payment') {
+                refuse('Invalid value for elements(): `amount` must be greater than 0');
+            }
+            if (currency !== undefined && !CURRENCIES.includes(currency)) {
+                refuse(`Invalid value for elements(): currency should be one of the following strings: ${CURRENCIES.join(', ')}. You specified: ${currency}.`);
+            }
+        }
+
+        /** What a payment or setup has to agree with, when the page made its elements without a client secret. */
+        _expected() {
+            const {clientSecret, mode, currency, captureMethod, setupFutureUsage, allowedPaymentMethodTypes: allowed, paymentMethodTypes: types} = this._options;
+
+            return clientSecret || this._checkout ? undefined : {mode, currency, captureMethod, usage: setupFutureUsage ?? (mode === 'subscription' ? 'off_session' : undefined), named: allowed ? 'allowed_payment_method_types' : types ? 'payment_method_types' : undefined, types: allowed ?? types};
         }
 
         /** What names the ways to pay has another name since endive. */
@@ -1861,7 +1887,7 @@
             const {clientSecret, mode, amount, currency, captureMethod = 'automatic', setupFutureUsage, customerSessionClientSecret} = this._options;
 
             return this._stripe._ask({
-                do: 'open', ...(clientSecret ? {secret: clientSecret} : {mode, amount, currency, captureMethod, setupFutureUsage}),
+                do: 'open', release: RELEASE, ...(clientSecret ? {secret: clientSecret} : {mode, amount, currency, captureMethod, setupFutureUsage}),
                 types: this._options.allowedPaymentMethodTypes ?? this._options.paymentMethodTypes, excluded: this._options.excludedPaymentMethodTypes, customerSession: customerSessionClientSecret,
             });
         }
@@ -1914,6 +1940,7 @@
 
         update(options = {}) {
             this._checkTypes(options);
+            this._checkSum({...this._options, ...options});
             const isOther = ['amount', 'currency', 'mode', 'setupFutureUsage', 'captureMethod', 'allowedPaymentMethodTypes', 'paymentMethodTypes', 'excludedPaymentMethodTypes'].some((name) => name in options && JSON.stringify(options[name]) !== JSON.stringify(this._options[name]));
             Object.assign(this._options, options);
             if (isOther) {
@@ -2653,7 +2680,7 @@
                 if (problem) {
                     return {error: problem};
                 }
-                paying = elements._collect(confirmParams, method);
+                paying = {...elements._collect(confirmParams, method), elements: elements._expected()};
             } else {
                 const {payment_method: named, payment_method_data: data, confirmation_token: token, return_url, shipping, receipt_email, payment_method_options} = confirmParams;
                 paying = {payment_method: named, data, confirmation_token: token ?? options.confirmationToken, return_url, shipping, receipt_email, options: payment_method_options};

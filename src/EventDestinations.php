@@ -171,6 +171,9 @@ final readonly class EventDestinations implements Deadlines, Endpoints
             $new += (isset($given['name']) ? ['name' => $given['name']] : []) + ['updated' => JsonInput::moment(Clock::now())] + ($url === null ? [] : ['webhook_endpoint' => ['url' => $url] + $destination->map('webhook_endpoint')]);
         }
         $destination->values = $new + $destination->values;
+        if (! $isEndpoint) {
+            $this->keepTimes($destination);
+        }
 
         return new Response(200, $this->shown($destination, $given, $version));
     }
@@ -388,10 +391,17 @@ final readonly class EventDestinations implements Deadlines, Endpoints
         $times = is_array($kept['times'] ?? null) ? array_values($kept['times']) : [];
         $isOpen = $destination->text('status') === 'enabled' && in_array($this->sourceOf($destination), ['active', 'activated'], true);
         $now = [count($this->snapshots->sent), $this->events->count()];
+        $wanted = is_array($kept['wanted'] ?? null) ? array_values($kept['wanted']) : [];
+        $wants = array_intersect_key($destination->values, ['enabled_events' => 1, 'events_from' => 1]);
         if (count($times) % 2 === ($isOpen ? 0 : 1)) {
             $times[] = $now;
+        } elseif ($isOpen && end($wanted) !== $wants) {
+            array_push($times, $now, $now); // What it asked for before stays as it was.
         }
-        $destination->values = ['delivery' => ['times' => $times] + $kept] + $destination->values;
+        if ($isOpen) {
+            $wanted[intdiv(count($times) - 1, 2)] = $wants;
+        }
+        $destination->values = ['delivery' => ['times' => $times, 'wanted' => $wanted] + $kept] + $destination->values;
     }
 
     /**
@@ -405,8 +415,12 @@ final readonly class EventDestinations implements Deadlines, Endpoints
         /** @var list<array{int, int}> $times */
         $times = is_array($kept['times'] ?? null) ? $kept['times'] : [];
         $events = [];
-        foreach (array_chunk($times, 2) as $time) {
-            array_push($events, ...$outbox->between($destination, $time[0], $time[1] ?? [count($this->snapshots->sent), $this->events->count()]));
+        /** @var list<array<string, mixed>> $wanted */
+        $wanted = is_array($kept['wanted'] ?? null) ? $kept['wanted'] : [];
+        foreach (array_chunk($times, 2) as $place => $time) {
+            $then = clone $destination;
+            $then->values = $wanted[$place] + $then->values;
+            array_push($events, ...$outbox->between($then, $time[0], $time[1] ?? [count($this->snapshots->sent), $this->events->count()]));
         }
 
         return array_map(fn (WebhookEvent $event): array => $this->wrapped($destination, $event), $events);

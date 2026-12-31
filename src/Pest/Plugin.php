@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace JonoBuilds\StripeFake\Pest;
 
-use JonoBuilds\StripeFake\PHPUnit\EndOfTest;
+use JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake;
 use Pest\Contracts\Plugins\Bootable;
 use Pest\TestSuite;
 
@@ -17,9 +17,7 @@ final class Plugin implements Bootable
 
         $suite = TestSuite::getInstance();
 
-        pest()->afterEach(function (): void {
-            // @phpstan-ignore argument.type (Pest binds this closure to the running test case)
-            EndOfTest::cleanUp($this);
-        })->in($suite->rootPath.DIRECTORY_SEPARATOR.$suite->testPath);
+        // Not with afterEach(), which would run before that of the test file: what that sends would then go to the real Stripe.
+        pest()->use(CleansUpStripeFake::class)->in($suite->rootPath.DIRECTORY_SEPARATOR.$suite->testPath);
     }
 }

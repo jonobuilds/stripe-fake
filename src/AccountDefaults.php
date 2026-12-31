@@ -39,10 +39,16 @@ final class AccountDefaults
         ];
     }
 
+    /** The fewest days that money waits. */
+    public static function delay(string $country): int
+    {
+        return self::DELAYS[$country] ?? 7;
+    }
+
     /** @return array<string, mixed> */
     private static function schedule(string $country): array
     {
-        $delay = ['delay_days' => self::DELAYS[$country] ?? 7];
+        $delay = ['delay_days' => self::delay($country)];
 
         return $delay + ($country === 'JP' ? ['interval' => 'weekly', 'weekly_anchor' => 'friday', 'weekly_payout_days' => ['friday']] : ['interval' => 'daily']);
     }

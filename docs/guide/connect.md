@@ -182,6 +182,21 @@ Stripe sends `application_fee.created` after `payment_intent.succeeded`, and so 
 
 Reversing a transfer works even when the connected account has paid the money out already, because most platforms have connected reserves. If yours has none, call `$stripe->connectedAccount($id)->hasNoReserves()`, and the reversal fails with `balance_insufficient`.
 
+## Webhooks of connected accounts <Badge type="info" text="Since 0.17.0" /> {#webhooks-of-connected-accounts}
+
+At Stripe, a webhook endpoint hears either of your own account or of the accounts connected to it, and never of both. `deliverWebhooks` does the same. By default it sends the events of your own account. Use `connect` for the others:
+
+```php
+$stripe->deliverWebhooks($toYourEndpoint);
+$stripe->deliverWebhooks($toYourConnectEndpoint, secret: 'whsec_connect', connect: true);
+```
+
+If both endpoints have the same address and secret in your application, send them everything in the order in which it happened:
+
+```php
+$stripe->deliverWebhooks($deliver, connect: null);
+```
+
 ## Two platforms <Badge type="info" text="Since 0.14.0" /> {#two-platforms}
 
 An application can use two Stripe accounts, each with its own secret key. Without more, all keys share the same data. The `accountWithKey` method keeps one apart, and returns a fake for it:

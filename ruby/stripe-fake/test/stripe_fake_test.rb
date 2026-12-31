@@ -67,6 +67,10 @@ class StripeFakeTest < Minitest::Test
     @fake.next_confirmation.succeeds_but_loses_response
     assert_raises(Stripe::APIConnectionError) { pay }
     assert_equal 2, @fake.times_captured
+
+    @fake.next_confirmation.succeeds_but_loses_response(2)
+    2.times { assert_raises(Stripe::APIConnectionError) { pay } }
+    assert_equal 4, @fake.times_captured
   end
 
   def test_time_passes_for_a_subscription
@@ -137,6 +141,17 @@ class StripeFakeTest < Minitest::Test
   def test_a_plan_that_never_happens_fails_the_test
     error = assert_raises(StripeFake::Error) { StripeFake.start { |fake| fake.next_confirmation.requires_action } }
     assert_match "requiresAction() was never used", error.message
+  end
+
+  def test_a_return_from_the_block_does_not_skip_the_check
+    assert_match "requiresAction() was never used", assert_raises(StripeFake::Error) { leaves_early }.message
+  end
+
+  def leaves_early
+    StripeFake.start do |fake|
+      fake.next_confirmation.requires_action
+      return :early
+    end
   end
 
   def test_an_error_in_the_block_stays_the_error

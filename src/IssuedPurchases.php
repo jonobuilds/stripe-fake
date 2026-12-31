@@ -458,6 +458,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     /** What happens to the request that is waiting for an answer. */
     public function conclude(Record $authorization, bool $isApproved, string $reason, ?int $amount = null, bool $isNew = true): void
     {
+        $isNew = $isNew && $authorization->map('request_history') === []; // An answer through the API does not say which one it is for.
         $before = clone $authorization;
         $pending = $authorization->map('pending_request');
         $asked = is_int($pending['amount'] ?? null) ? $pending['amount'] : 0;

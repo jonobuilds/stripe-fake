@@ -85,7 +85,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         $subscription = $this->subscription($params, $request, $customer);
         $isIncluding = $params->oneOf('pending_invoice_items_behavior', ['exclude', 'include']) === 'include';
         $known = $params->string('currency') ?? $subscription->currency ?? $customer->currency;
-        $currency = $known ?? Settlement::currency();
+        $currency = $known ?? AccountSettings::current()->settlement->currency();
         $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
         $invoice = Invoice::manual($customer, $currency, [], $subscription, $this->billing->nextToRenew($customer));
         $this->change($invoice, $params, $request, isNew: true);
@@ -225,8 +225,8 @@ final readonly class Invoices implements Deadlines, Endpoints
         if (! $invoice->isDraft()) {
             throw StripeError::billingRule('This invoice is final, so it cannot be deleted. Void it instead.');
         }
-        if ($invoice->reason !== 'manual') {
-            throw StripeError::billingRule('Stripe made this invoice for a subscription, so it cannot be deleted.');
+        if ($invoice->reason !== 'manual' || $invoice->subscription !== null) { // Also one that you made for a subscription. Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::billingRule('This invoice was created by a subscription and cannot be deleted.');
         }
         $this->billing->removeInvoice($invoice);
 
@@ -649,7 +649,7 @@ final readonly class Invoices implements Deadlines, Endpoints
             $invoice->locate();
         }
         if ($params->has('discounts')) {
-            $invoice->discounts = $this->discounts->read($params, new Purchase($invoice->customer->id, $request->account(), $invoice->currency, null, $invoice->created), $invoice->discounts);
+            $invoice->discounts = $this->discounts->read($params, new Purchase($invoice->customer->id, $request->account(), $invoice->currency, null, $invoice->created, isOfInvoice: true), $invoice->discounts);
             foreach ($invoice->discounts as $discount) {
                 $discount->invoice = $discount->hasBegun ? $discount->invoice : $invoice->id;
             }

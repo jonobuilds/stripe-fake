@@ -297,7 +297,7 @@ final readonly class Subscriptions implements Endpoints
         $read = $this->feesOf($subscription, $fees, $version);
         foreach ($read as $fee) {
             $fee->subscription = $subscription;
-            // The classic billing mode gives them the period that is over, and so does the flexible one when the phase has the same items. Checked in Stripe test mode on 2026-12-30.
+            // The classic billing mode gives them the period that is over, and so does the flexible one when the phase has the same items with the same tax rates. Checked in Stripe test mode on 2026-12-31.
             $fee->period = $subscription->isClassic() || (! $subscription->isTrialPeriod() && self::bill($old) === self::bill($items))
                 ? ['start' => $subscription->periodStart, 'end' => $subscription->periodEnd]
                 : ['start' => $subscription->periodEnd, 'end' => Subscription::shortestOf($items)->price->periodEnd($subscription->periodEnd)];
@@ -308,11 +308,11 @@ final readonly class Subscriptions implements Endpoints
 
     /**
      * @param  list<SubscriptionItem>  $items
-     * @return list<array{string, int}>
+     * @return list<array{string, int, list<string>}>
      */
     private static function bill(array $items): array
     {
-        return array_map(fn (SubscriptionItem $item): array => [$item->price->id, $item->quantity], $items);
+        return array_map(fn (SubscriptionItem $item): array => [$item->price->id, $item->quantity, array_column($item->taxRates, 'id')], $items);
     }
 
     /**
@@ -469,9 +469,10 @@ final readonly class Subscriptions implements Endpoints
         }
         $subscription->items = $plan->items;
         $subscription->ownDiscounts();
-        $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $subscription->allDiscounts(), $subscription->now(), isSwapped: isset($given['coupon']));
-        foreach ($this->feesWithPeriod($subscription, $fees, $before->items, $plan->items, $version) as $fee) {
-            $this->discounts->replace([], $fee->discounts, $subscription->now());
+        $this->discounts->replace($subscription->isClassic() ? $before->discounts : [], $subscription->discounts, $subscription->now(), isSwapped: isset($given['coupon']));
+        $added = $this->feesWithPeriod($subscription, $fees, $before->items, $plan->items, $version);
+        $this->discounts->replaceInPhase($before->itemDiscounts(), $subscription->itemDiscounts(), array_merge(...array_column($added, 'discounts')), $subscription->isClassic(), $subscription->now());
+        foreach ($added as $fee) {
             $this->billing->addItem($fee);
         }
     }
@@ -516,7 +517,15 @@ final readonly class Subscriptions implements Endpoints
         $isLost = ($newCard !== $subscription->defaultPaymentMethod || $newSource !== $subscription->defaultSource) && $this->useCard($subscription, $newCard, $newSource, $params);
         // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
         // Checked in Stripe test mode on 2026-12-28.
-        $this->discounts->replace($subscription->isClassic() ? $before->allDiscounts() : [], $after->allDiscounts(), $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
+        $began = $isLater ? $after->discounts : $after->allDiscounts();
+        $this->discounts->replace(match (true) {
+            ! $subscription->isClassic() => [],
+            $isLater => $before->discounts,
+            default => $before->allDiscounts(),
+        }, $began, $subscription->now(), isSwapped: $params->has('coupon') || $params->has('promotion_code'));
+        if ($isLater) {
+            $this->discounts->replaceInPhase($before->itemDiscounts(), $after->itemDiscounts(), array_merge(...array_column($fees, 'discounts')), $subscription->isClassic(), $subscription->now());
+        }
         $isLost = $this->changes->apply($subscription, $before, $isLater ? $plan->later($fees) : $plan->with($this->reader->fees($params, $subscription)), $params, $version) || $isLost;
 
         return new Response(200, $subscription->toArray($version), isLost: $isLost);

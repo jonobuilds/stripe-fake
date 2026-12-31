@@ -84,6 +84,12 @@ def test_it_plans_how_a_payment_ends(stripe_fake: StripeFake) -> None:
         pay(stripe_fake)
     assert stripe_fake.times_captured() == 2
 
+    stripe_fake.next_confirmation().succeeds_but_loses_response(times=2)
+    for _ in range(2):
+        with pytest.raises(stripe.APIConnectionError):
+            pay(stripe_fake)
+    assert stripe_fake.times_captured() == 4
+
 
 def test_time_passes_for_a_subscription(stripe_fake: StripeFake) -> None:
     id = subscribe(stripe_fake, trial_period_days=14)

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Pages;
 
 use JonoBuilds\StripeFake\ApiVersion;
+use JonoBuilds\StripeFake\Billing;
 use JonoBuilds\StripeFake\BrowserSetup;
+use JonoBuilds\StripeFake\Discount;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\Inside;
 use JonoBuilds\StripeFake\Library;
@@ -31,7 +33,7 @@ final readonly class PortalScreen
         'customer_service' => 'The customer service was not good enough', 'too_complex' => 'It is too hard to use', 'low_quality' => 'The quality was not good enough', 'other' => 'Another reason',
     ];
 
-    public function __construct(private Library $library, private Inside $inside, private SetupIntents $setups) {}
+    public function __construct(private Library $library, private Inside $inside, private SetupIntents $setups, private Billing $billing) {}
 
     /**
      * @param  array<array-key, mixed>  $query
@@ -251,7 +253,7 @@ final readonly class PortalScreen
         }
         $written = str_replace('<div class="actions">', $this->aboutPause($session, $subscription).'<div class="actions">', $written).$this->pauseButtons($session, $subscription);
         $isPaused = Html::text($subscription, 'status') === 'paused';
-        if ($this->isEnabled($session, 'subscription_update') && $canChange && ! $isPaused && ! $isEnding && count(Tree::map($subscription, 'items.data')) === 1) {
+        if ($this->isEnabled($session, 'subscription_update') && $canChange && ! $isPaused && ! $isEnding && self::whyNoUpdate($subscription) === null) {
             $written .= '<a class="button" href="?view=update&amp;subscription='.$id.'">'.Html::e(Words::in('Change plan')).'</a>';
         }
         if ($this->isEnabled($session, 'subscription_cancel') && ($canChange || $isPaused)) {
@@ -396,7 +398,7 @@ final readonly class PortalScreen
             }
             $written .= '</fieldset><div class="field"><label for="comment">'.Html::e(Words::in('Anything else?')).' <span class="soft">('.Html::e(Words::in('optional')).')</span></label><textarea id="comment" name="comment" rows="3"></textarea></div>';
         }
-        $offer = $this->offer($session);
+        $offer = $this->offer($session, $subscription);
 
         return $this->form($session, 'Cancel your subscription', 'cancel', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written
             .($offer === null ? '' : '<p class="notice">'.Html::e(Words::language() === 'en' ? "Stay, and get {$offer}." : Words::in('Discount').": {$offer}").' <button name="do" value="stay">'.Html::e(Words::in('Keep my subscription')).'</button></p>'), 'Cancel subscription');
@@ -566,12 +568,25 @@ final readonly class PortalScreen
             : $this->home($session, notice: 'Your subscription goes on.');
     }
 
-    /** What a flow offers to a customer who wants to cancel. */
-    private function offer(Record $session): ?string
+    /**
+     * @param  array<array-key, mixed>  $subscription
+     * @return list<string>
+     */
+    private function couponsOf(array $subscription): array
+    {
+        return array_map(fn (Discount $discount): string => $discount->coupon->id, $this->billing->onAnyAccount(Html::text($subscription, 'id'))->discounts ?? []);
+    }
+
+    /**
+     * What a flow offers to a customer who wants to cancel. Compared with Stripe's portal on 2026-12-31.
+     *
+     * @param  array<array-key, mixed>  $subscription
+     */
+    private function offer(Record $session, array $subscription): ?string
     {
         $coupon = Html::text($session->map('flow'), 'subscription_cancel.retention.coupon_offer.coupon');
-        if ($coupon === '') {
-            return null;
+        if ($coupon === '' || Html::text($subscription, 'id') !== Html::text($session->map('flow'), 'subscription_cancel.subscription') || in_array($coupon, $this->couponsOf($subscription), true)) {
+            return null; // Somebody who took it is not offered it again.
         }
         $found = $this->ask($session, 'GET /v1/coupons/{id}', [], $coupon);
 
@@ -581,7 +596,7 @@ final readonly class PortalScreen
     /** @param  array<array-key, mixed>  $subscription */
     private function takeOffer(Record $session, array $subscription): Answer
     {
-        if ($this->offer($session) === null) {
+        if ($this->offer($session, $subscription) === null) {
             throw new Refused('There is no offer.');
         }
         $this->ask($session, 'POST /v1/subscriptions/{id}', ['discounts' => [['coupon' => Html::text($session->map('flow'), 'subscription_cancel.retention.coupon_offer.coupon')]]], Html::text($subscription, 'id'));
@@ -628,7 +643,7 @@ final readonly class PortalScreen
      */
     private function updatePage(Record $session, array $subscription, array $form, ?string $problem): Answer
     {
-        $this->ensureEnabled($session, 'subscription_update');
+        $this->ensureCanUpdate($session, $subscription);
         $allowed = Tree::words($this->features($session), 'subscription_update.default_allowed_updates');
         $now = Html::text($subscription, 'items.data.0.price.id');
         $chosen = Html::text($form, 'price') === '' ? $now : Html::text($form, 'price');
@@ -645,6 +660,54 @@ final readonly class PortalScreen
         $written .= in_array('promotion_code', $allowed, true) ? Html::field('Promotion code', 'code', Html::text($form, 'code'), ['autocomplete' => 'off'], false) : '';
 
         return $this->form($session, 'Change your plan', 'review', Html::hidden(['subscription' => Html::text($subscription, 'id')]).$written, 'Continue');
+    }
+
+    /**
+     * Compared with Stripe's portal on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/customer-management#limitations
+     *
+     * @param  array<array-key, mixed>  $subscription
+     */
+    private static function whyNoUpdate(array $subscription): ?string
+    {
+        $items = Tree::map($subscription, 'items.data');
+
+        return match (true) {
+            count($items) !== 1 => 'The portal cannot change a subscription with several products.',
+            Html::text($subscription, 'collection_method') === 'send_invoice' => 'The portal cannot change a subscription that is paid by invoice.',
+            Html::text($items[0], 'price.recurring.usage_type') === 'metered' => 'The portal cannot change a subscription that is billed by use.',
+            default => null,
+        };
+    }
+
+    /** @param  array<array-key, mixed>  $subscription */
+    private function ensureCanUpdate(Record $session, array $subscription): void
+    {
+        $this->ensureEnabled($session, 'subscription_update');
+        $why = self::whyNoUpdate($subscription);
+        if ($why !== null) {
+            throw new Refused($why);
+        }
+    }
+
+    /**
+     * Whether the configuration allows this many of a product.
+     */
+    private function ensureQuantity(Record $session, string $product, int $quantity): void
+    {
+        $rule = [];
+        foreach (Tree::map($this->features($session), 'subscription_update.products') as $one) {
+            $rule = Html::text($one, 'product') === $product ? Tree::map(is_array($one) ? $one : [], 'adjustable_quantity') : $rule;
+        }
+        if (Tree::get($rule, 'enabled') !== true) {
+            throw new Refused('The configuration of the portal does not let customers change the quantity of this product.');
+        }
+        $least = Html::number($rule, 'minimum');
+        $most = Html::number($rule, 'maximum');
+        if ($quantity < $least || ($most > 0 && $quantity > $most)) {
+            throw new Refused($most > 0 ? "Enter a quantity between {$least} and {$most}." : "Enter a quantity of {$least} or more.");
+        }
     }
 
     /**
@@ -687,7 +750,7 @@ final readonly class PortalScreen
      */
     private function confirmPage(Record $session, array $subscription, string $price, string $quantity, ?string $problem, string $code = ''): Answer
     {
-        $this->ensureEnabled($session, 'subscription_update');
+        $this->ensureCanUpdate($session, $subscription);
         $change = $this->change($session, $subscription, $price, $quantity, $code);
         $isLater = $this->waits($session, $subscription, $change);
         $item = Tree::map($change, 'items.0');
@@ -719,9 +782,6 @@ final readonly class PortalScreen
         $features = Tree::map($this->features($session), 'subscription_update');
         $flow = Tree::map($session->map('flow'), 'subscription_update_confirm');
         $isFromFlow = $price === '' && $quantity === '' && Html::text($flow, 'subscription') === Html::text($subscription, 'id');
-        if (count(Tree::map($subscription, 'items.data')) !== 1) {
-            throw new Refused('The portal cannot change a subscription with several products.');
-        }
         $old = Html::text($subscription, 'items.data.0.price.id');
         if ($isFromFlow) {
             [$price, $quantity] = [Html::text($flow, 'items.0.price'), Html::text($flow, 'items.0.quantity')];
@@ -737,6 +797,9 @@ final readonly class PortalScreen
         }
         if ($quantity !== '' && preg_match('/^[1-9]\d{0,8}$/', $quantity) !== 1) {
             throw new Refused('Type a quantity of 1 or more.');
+        }
+        if (! $isFromFlow && $quantity !== '' && $quantity !== Html::text($subscription, 'items.data.0.quantity')) {
+            $this->ensureQuantity($session, Html::text($this->ask($session, 'GET /v1/prices/{id}', [], $price), 'product'), (int) $quantity);
         }
         $promotion = $code === '' ? null : $this->promotion($session, $code);
         $isTrial = Html::text($subscription, 'status') === 'trialing';
@@ -758,7 +821,7 @@ final readonly class PortalScreen
      */
     private function update(Record $session, array $subscription, array $form): Answer
     {
-        $this->ensureEnabled($session, 'subscription_update');
+        $this->ensureCanUpdate($session, $subscription);
         $change = $this->change($session, $subscription, Html::text($form, 'price'), Html::text($form, 'quantity'), Html::text($form, 'code'));
         if ($this->waits($session, $subscription, $change)) {
             $this->schedule($session, $subscription, $change);
@@ -819,10 +882,16 @@ final readonly class PortalScreen
     {
         $schedule = $this->ask($session, 'POST /v1/subscription_schedules', ['from_subscription' => Html::text($subscription, 'id')]);
         $first = Tree::map($schedule, 'phases.0');
-        $items = fn (mixed $given): array => array_map(fn (mixed $item): array => array_filter(['price' => Html::text($item, 'price'), 'quantity' => Html::text($item, 'quantity')], fn (string $text): bool => $text !== ''), is_array($given) ? $given : []);
+        $ids = fn (mixed $given, string $list): array => array_values(array_map(fn (mixed $one): string => is_string($one) ? $one : Html::text($one, 'id'), Tree::map(is_array($given) ? $given : [], $list)));
+        $discounts = fn (mixed $given): array => array_values(array_map(fn (mixed $one): array => array_filter(is_array($one) ? $one : []), Tree::map(is_array($given) ? $given : [], 'discounts')));
+        $item = Tree::map($first, 'items.0');
+        // The new plan keeps the discounts and the tax of the old one. Compared with Stripe's portal on 2026-12-31.
+        $kept = array_filter(['discounts' => $discounts($first), 'default_tax_rates' => $ids($first, 'default_tax_rates')]);
+        $keptOfItem = array_filter(['discounts' => $discounts($item), 'tax_rates' => $ids($item, 'tax_rates')]);
+        $items = fn (mixed $given): array => [array_filter(['price' => Html::text($given, 'items.0.price'), 'quantity' => Html::text($given, 'items.0.quantity')], fn (string $text): bool => $text !== '') + $keptOfItem];
         $this->ask($session, 'POST /v1/subscription_schedules/{id}', ['end_behavior' => 'release', 'phases' => [
-            ['items' => $items($first['items'] ?? null), 'start_date' => Html::number($first, 'start_date'), 'end_date' => Html::number($first, 'end_date')],
-            ['items' => $items($change['items'] ?? null), ...(isset($change['discounts']) ? ['discounts' => $change['discounts']] : [])],
+            ['items' => $items($first), ...$kept, 'start_date' => Html::number($first, 'start_date'), 'end_date' => Html::number($first, 'end_date')],
+            ['items' => $items($change), ...$kept, ...(isset($change['discounts']) ? ['discounts' => $change['discounts']] : [])],
         ]], Html::text($schedule, 'id'));
         // The second phase ends as it begins, so the schedule lets go of the subscription at once. Compared with Stripe's portal on 2026-12-30.
         $made = $this->library->onAnyAccount('subscription_schedule', Html::text($schedule, 'id'));

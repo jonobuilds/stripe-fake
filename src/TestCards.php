@@ -282,6 +282,8 @@ final class TestCards
     /** What a page has to do with a card that a customer types for the first time: take it, ask for authentication, or say why it is declined. */
     public static function onPage(string $name, bool $takesMoney): PlannedOutcome
     {
+        $name = self::named($name);
+
         return match ($name) {
             self::ALWAYS_AUTHENTICATE, self::AUTHENTICATE_UNLESS_SET_UP, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             self::DECLINE_WHEN_ATTACHED => $takesMoney ? new PlannedOutcome(Outcome::Declines, 'generic_decline') : new PlannedOutcome(Outcome::Succeeds),
@@ -305,6 +307,7 @@ final class TestCards
     /** @return array{string, string, string, string} Brand, last four digits, funding and country. */
     public static function details(string $name): array
     {
+        $name = self::named($name);
         if (isset(self::more()[$name])) {
             [$number, $brand, $funding, $country] = self::more()[$name];
             $last4 = self::more()[$name][4]['last4'] ?? substr((string) $number, -4);
@@ -422,6 +425,14 @@ final class TestCards
             $name === self::DECLINE_WHEN_ATTACHED => 'generic_decline',
             default => self::decline($name),
         };
+    }
+
+    /** With what a card ends for a customer who did everything that they were asked, or null when it works. */
+    public static function refusal(string $name, bool $takesMoney): ?string
+    {
+        $name = self::named($name);
+
+        return $takesMoney ? self::declineOnceAuthenticated($name) : self::declineAttached($name);
     }
 
     /** With what a card is declined when it is attached to a customer. "You can't attach cards that simulate issuer declines" */

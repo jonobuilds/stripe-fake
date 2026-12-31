@@ -288,10 +288,10 @@ fake.Call(stripefake.Step{"nextRefund"}, stripefake.Step{"staysPending"})
 
 | Method | What it does |
 | --- | --- |
-| `NextConfirmation()` | `Declines(code)`, `RequiresAction()` or `SucceedsButLosesResponse()` |
+| `NextConfirmation()` | `Declines(code)`, `RequiresAction()` or `SucceedsButLosesResponse(times)` |
 | `Browser(paymentIntent)` | `CompletesAuthentication()` or `FailsAuthentication()` |
 | `Subscription(id)` | `Renews()`, `FailsToRenew(code)`, `TrialEnds()`, `DaysPass(days)` or `Ends()` |
-| `Checkout(session)` | `Completes()`, `Declines(code)` or `Expires()` |
+| `Checkout(session)` | `Completes(card)`, `Declines(code)` or `Expires()` |
 | `TimePasses("32 days")` | Lets time go by, with everything that is due in it. |
 | `Captured(currency)`, `TimesCaptured()` | The money taken so far, and how many times. |
 | `Refunded(currency)`, `TimesRefunded()` | The same for refunds. |

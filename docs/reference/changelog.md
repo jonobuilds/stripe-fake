@@ -9,6 +9,99 @@ The newest release is at the top. Before you update, read the [upgrade guide](/g
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
+## 0.17.0 {#v0-17-0}
+
+Not released yet · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.16.0...main)
+
+stripe-fake 0.17.0 has no big new feature. The whole package was reviewed, and about 100 places were corrected where a test could pass although the application was wrong. Most answers were compared with Stripe test mode again.
+
+Some tests that pass on 0.16.0 can need a change, above all tests of connected accounts, automatic retries, old payments and long time spans. The [upgrade guide](/guide/upgrade) shows the likely ones, with the code to change.
+
+### New
+
+- **Webhooks of connected accounts** go to an endpoint of their own, with `deliverWebhooks($deliver, connect: true)`. [Read the guide](/guide/connect#webhooks-of-connected-accounts).
+- **Several lost answers**, with `succeedsButLosesResponse(times: 3)`, for an application that tries again by itself. [Read the guide](/guide/connection-problems#automatic-retries).
+- **More in the helpers of other languages.** All of them can lose several answers. Rust gets `browser()`, `time_passes()`, `completes_with()`, and the `event` and `endpoint` of a webhook. In Go, `Completes()` takes a card.
+
+### Fixed
+
+- A lost answer reaches JavaScript, Ruby and Go applications too. Their Stripe libraries sent the request again before the application noticed.
+- A request with more than 1,000 values is read in full.
+- On the local server, settings such as `takesCardNumbers()` belong to the key that made them. They used to count for every test.
+- The Rust helper fails a test when the server is gone at its end, starts the server when `STRIPE_FAKE_URL` is empty, and waits for slow webhooks. The Ruby helper also checks a block that ends with `return`.
+- The health check of the Docker image finds a server on another `--port`.
+- The Pest plugin cleans up after the `afterEach` of your test file, so that one can still ask the fake.
+
+### Answers that are different
+
+**Webhooks and events**
+
+- `deliverWebhooks` sends only events of your own account, as a webhook endpoint does. It sent those of connected accounts too.
+- `previous_attributes` has the whole old list when an entry of a list has changed.
+
+**Test helpers**
+
+- A mistake in a test fails at once, where it made a check that could never fail: an unknown event type, a currency or account that cannot exist, an impossible path in `respondTo`, or `checkAccess` without stories.
+- An answer from `respondTo` that was never used fails the test when your application asked for nearly the same path.
+- `toHaveSentNothing` also counts requests with other keys.
+- `webhookUpgrade` says so when there was nothing to compare.
+- `browser()->pays()`, `browserSetup()->savesCard()` and `checkout()->completes()` stop a test that uses a card which Stripe always declines. Use `declines()` for those.
+
+**Requests and keys**
+
+- Endpoints that need a secret key refuse a publishable or malformed one.
+- An idempotency key is forgotten after 24 hours. The same request then does its work again.
+- Metadata, texts, email addresses and page addresses have Stripe's limits.
+- Search refuses what Stripe's search does not understand.
+
+**Payments**
+
+- Each payment method has Stripe's smallest and largest amount, and is not offered outside them.
+- Some payment methods can only be refunded for a while, and a refund has to name the charge that took the money.
+- Refunds and disputes take settled money out of what is available. They always lowered what is pending.
+- A closed dispute takes no more evidence.
+- Amounts in ISK and UGX have to be whole.
+- A confirmation token is valid for 12 hours, and a payment by Pix ends when nobody pays in time.
+- Bank transfers go back to the balance of the customer when their payment is cancelled or gets smaller.
+- The application cannot cancel the SetupIntent of an open Checkout Session.
+- Prices of archived products cannot be sold. A Checkout line keeps its tax rates and metadata when its price changes, and a session of a payment link has its optional items and payment methods.
+
+**Subscriptions, invoices and tax**
+
+- A subscription is `past_due` when any invoice that was sent is late, and stays so while an older invoice is open.
+- Phases of a schedule keep the discounts, tax rates and metadata of their items.
+- `payment_behavior: pending_if_incomplete` also works for changes of a subscription item.
+- A subscription has a limit of items, and all of them have its currency.
+- A trial with a price per unit charges nothing when the quantity changes.
+- Credit notes also give back what the balance of the customer paid, and only name refunds of their own invoice.
+- An invoice refuses a promotion code that Stripe refuses there.
+- Tax of exactly half a cent is rounded up.
+- Tax IDs have to look like those of their country.
+- A tax calculation ends after 90 days, and its dates have limits.
+- Entitlements end with their subscription, also when the product has lost its features.
+
+**Connect**
+
+- A platform has no access to an account that disconnected, was rejected or was deleted.
+- An account that only has the `transfers` capability takes no payments of its own.
+- Payouts need an account that can have them. Instant payouts need a card or bank that takes them, and a payout needs a bank account in its currency.
+- An update of an account that Stripe refuses in part changes nothing.
+- A link to a file ends in time.
+- A financial account of Treasury with money in it cannot be closed, and takes money only from a bank account that was verified.
+
+**Pages of the local server**
+
+- The customer portal refuses a session for something that it cannot do, keeps to the quantities in its configuration, and offers no other plan for a subscription that is paid by invoice, metered or has several products.
+- A portal session closes after 5 minutes if nobody opens it, and an hour after it was last used.
+- A later downgrade in the portal keeps the discounts and tax rates, and a coupon that keeps customers is offered once.
+- Stripe Elements refuse a payment with another currency, capture method, future usage or payment methods than the page named, and show no form for a payment that is over or too small.
+
+**Local server**
+
+- A request with a JSON body below `/v1` gets Stripe's error. Stripe takes forms there.
+- An error inside the server fails the test when it ends.
+- `/_fake` takes only plain values, and `hasCatalogue` only reads JSON files in the folder that the server was started in.
+
 ## 0.16.0 {#v0-16-0}
 
 31 December 2026 · npm 0.7.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.15.0...v0.16.0)

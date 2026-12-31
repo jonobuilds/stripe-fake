@@ -32,7 +32,8 @@ final class StripeFake
     private static ?self $installed = null;
 
     /** How many events deliverWebhooks() has gone through. */
-    private int $delivered = 0;
+    /** @var array{int, int} How many events your own endpoint has had, and one for connected accounts. */
+    private array $delivered = [0, 0];
 
     private bool $isDelivering = false;
 
@@ -58,6 +59,7 @@ final class StripeFake
         private readonly PaymentLinks $paymentLinks,
         private readonly Accounts $accounts,
         private readonly OAuth $oauth,
+        private readonly MeterEvents $meterEvents,
         private readonly Apps $apps,
         private readonly Payouts $payouts,
         private readonly AutomaticPayouts $automaticPayouts,
@@ -98,6 +100,7 @@ final class StripeFake
         private readonly Pages $pages,
         private readonly StripeJs $stripeJs,
         private readonly Calendar $calendar,
+        private readonly AccountSettings $settings,
         private readonly Delays $delays,
         private readonly SearchIndex $searchIndex,
         private readonly TimePassing $timePassing,
@@ -126,10 +129,6 @@ final class StripeFake
             throw LiveKeyRefused::key($key->redacted);
         }
 
-        ChargeLimits::acceptSmall(false);
-        ChargeLimits::allowOvercapture(null);
-        AccountMethods::reset();
-        Settlement::reset();
         $previous = self::currentClient('httpClient', '_httpClient');
         $previousStreaming = self::currentClient('streamingHttpClient', '_streamingHttpClient');
 
@@ -138,6 +137,7 @@ final class StripeFake
             $previousStreaming instanceof StreamingClientInterface ? $previousStreaming : null,
         );
         Clock::use($fake->calendar->clock);
+        AccountSettings::use($fake->settings);
         ApiRequestor::setHttpClient($fake->client);
         ApiRequestor::setStreamingHttpClient($fake->client);
 
@@ -168,7 +168,7 @@ final class StripeFake
         $vault = new Vault($events, $library);
         $billing = new Billing($vault, $events);
         $events->olderVersions = new OlderVersions($library);
-        $balance = new Balance($library, $events);
+        $balance = new Balance($library, $events, ($settings = new AccountSettings)->settlement);
         $files = new Files($library, $events);
         $accounts = new Accounts($library, $events, $files);
         $coreAccounts = new CoreAccounts($library, $events, $thinEvents, $accounts);
@@ -321,7 +321,7 @@ final class StripeFake
             new Plans($catalogue, $events, $products),
             new UsageRecords($library, $billing, $usage),
             $meters,
-            new MeterEvents($meters, $library),
+            $meterEvents = new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, $timePassing),
             new PaymentMethods($vault, $events, $billing, $connections),
             $setupIntents,
@@ -380,7 +380,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), new ExpiringSources($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), new ExpiringSources($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts, $files], $settings);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,
@@ -392,6 +392,16 @@ final class StripeFake
             $addresses,
         );
         $client->older = $older;
+        $client->losesAgain = function () use ($paymentIntents, $refunds, $setupIntents): bool {
+            foreach ([$paymentIntents->confirmations, $paymentIntents->captures, $refunds->outcomes, $setupIntents->outcomes] as $queue) {
+                if ($queue->goesOn()) {
+                    return $queue->take() !== null;
+                }
+            }
+
+            return false;
+        };
+        $client->settings = $settings;
         $client->customers = $coreAccounts->customers = new AccountCustomers($library, $vault, $events, $customers, $tax, $coreAccounts);
 
         return new self(
@@ -408,6 +418,7 @@ final class StripeFake
             $paymentLinks,
             $accounts,
             $oauth,
+            $meterEvents,
             $apps,
             $payouts,
             $automaticPayouts,
@@ -448,6 +459,7 @@ final class StripeFake
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates, $authentications),
             new StripeJs($library, $vault, $paymentIntents, $setupIntents, $inside, new CheckoutElements($library, $checkout), $connections, $identity, $events),
             $calendar,
+            $settings,
             $delays,
             $searchIndex,
             $timePassing,
@@ -473,6 +485,7 @@ final class StripeFake
 
         self::$installed = null;
         Clock::use(null);
+        AccountSettings::use(null);
         // @phpstan-ignore argument.type (null makes stripe-php create its normal curl client on the next request)
         ApiRequestor::setHttpClient($fake->previousClient);
         // @phpstan-ignore argument.type
@@ -495,6 +508,7 @@ final class StripeFake
     {
         return [
             ...$this->client->problems,
+            ...$this->client->mistypedResponses(),
             ...$this->requestFailures->unused(),
             ...$this->paymentIntents->confirmations->unused(),
             ...$this->paymentIntents->captures->unused(),
@@ -502,6 +516,17 @@ final class StripeFake
             ...$this->setupIntents->outcomes->unused(),
             ...array_merge(...array_map(fn (self $other): array => $other->problems(), array_values($this->others))),
         ];
+    }
+
+    /**
+     * Whether the test wants the next attempt to fail as the last one did.
+     *
+     * @internal
+     */
+    public function losesMore(): bool
+    {
+        return $this->requestFailures->goesOn() || $this->paymentIntents->confirmations->goesOn() || $this->paymentIntents->captures->goesOn()
+            || $this->refunds->outcomes->goesOn() || $this->setupIntents->outcomes->goesOn();
     }
 
     /**
@@ -541,7 +566,7 @@ final class StripeFake
      */
     public function expect(Deadlines $more): void
     {
-        $this->calendar->watch([$more]);
+        $this->calendar->watch([$more], $this->settings);
     }
 
     /**
@@ -612,6 +637,16 @@ final class StripeFake
     }
 
     /**
+     * How the account of this fake is set up, which the server uses while it works for one key.
+     *
+     * @internal
+     */
+    public function settings(): AccountSettings
+    {
+        return $this->settings;
+    }
+
+    /**
      * Does what Stripe did by itself since the last time, when time runs. A problem ends that, because it would come back each time.
      *
      * @internal
@@ -653,7 +688,14 @@ final class StripeFake
         if ($key->isLive) {
             throw LiveKeyRefused::key($key->redacted);
         }
-        $other = $first->others[$secretKey] ?? self::make(null, null, calendar: $first->calendar);
+        if (preg_match('/^(sk|rk)_test_\S/', $secretKey) !== 1) {
+            throw new StripeFakeException('accountWithKey() takes the secret key of the other account, such as sk_test_second.');
+        }
+        $other = $first->others[$secretKey] ?? null;
+        if ($other === null) {
+            $other = self::make(null, null, calendar: $first->calendar);
+            $other->arrivals->follow($first->arrivals);
+        }
         $first->others[$secretKey] = $other;
         $first->client->others[$secretKey] = $other->client;
 
@@ -803,6 +845,8 @@ final class StripeFake
     /** What the customer does with a payment in the browser, where your application makes no request. */
     public function browser(string $paymentIntent): Browser
     {
+        AccountSettings::use($this->settings);
+
         return new Browser($this->paymentIntents, $paymentIntent);
     }
 
@@ -830,6 +874,8 @@ final class StripeFake
      */
     public function lastPayment(?string $paymentIntent = null): LastPayment
     {
+        AccountSettings::use($this->settings);
+
         return new LastPayment($this->paymentIntents, $this->events, $this->checkout, $paymentIntent);
     }
 
@@ -852,6 +898,8 @@ final class StripeFake
     /** What happens to a subscription as time passes: renewals, retries, and the end of a period or trial. */
     public function subscription(string $id): SubscriptionTimes
     {
+        AccountSettings::use($this->settings);
+
         return new SubscriptionTimes($this->billing, $this->renewals, $this->events, $this->schedules, $id);
     }
 
@@ -1009,7 +1057,7 @@ final class StripeFake
      */
     public function gave(#[SensitiveParameter] string $key): bool
     {
-        return $this->oauth->isToken($key);
+        return $this->oauth->isToken($key) || $this->meterEvents->isToken($key);
     }
 
     /**
@@ -1169,6 +1217,7 @@ final class StripeFake
      */
     public function invoice(string $id): InvoiceTimes
     {
+        AccountSettings::use($this->settings);
         $this->catchUp();
 
         return new InvoiceTimes($this->billing, $this->events, $this->billing->allInvoices()[$id] ?? throw new StripeFakeException("There is no invoice '{$id}' in this test. Create it through stripe-php first."));
@@ -1283,6 +1332,8 @@ final class StripeFake
      */
     public function reader(string $id): ReaderTimes
     {
+        AccountSettings::use($this->settings);
+
         return new ReaderTimes($this->readerActions, $this->events, $this->readerActions->named($id));
     }
 
@@ -1592,7 +1643,10 @@ final class StripeFake
      */
     public function allowsOvercapture(float $percentage): void
     {
-        ChargeLimits::allowOvercapture($percentage);
+        if ($percentage <= 0 || $percentage > 100) {
+            throw new StripeFakeException("{$percentage} is not a limit of overcapture. Use the percentage for your kind of business, such as 15.");
+        }
+        $this->settings->overcapture = $percentage;
     }
 
     /**
@@ -1603,7 +1657,7 @@ final class StripeFake
      */
     public function acceptsCardTokens(): void
     {
-        AccountMethods::$takesCardTokens = true;
+        $this->settings->takesCardTokens = true;
     }
 
     /**
@@ -1613,7 +1667,7 @@ final class StripeFake
      */
     public function acceptsCardNumbers(): void
     {
-        AccountMethods::$takesCardNumbers = true;
+        $this->settings->takesCardNumbers = true;
     }
 
     /**
@@ -1645,7 +1699,7 @@ final class StripeFake
                 throw new StripeFakeException("switchesOff() takes types of payment methods, such as klarna and sepa_debit, and not '{$type}'.");
             }
         }
-        AccountMethods::$switchedOff = array_values($types);
+        $this->settings->switchedOff = array_values($types);
     }
 
     /**
@@ -1662,7 +1716,7 @@ final class StripeFake
      */
     public function chargesFees(float $percentage, int $fixed = 0, int $dispute = 0, int $failedDebit = 0): void
     {
-        Settlement::charge($percentage, $fixed, $dispute, $failedDebit);
+        $this->settings->settlement->charge($percentage, $fixed, $dispute, $failedDebit);
     }
 
     /**
@@ -1677,7 +1731,7 @@ final class StripeFake
      */
     public function settlesIn(string $currency, array $rates = [], float $conversionFee = 0): void
     {
-        Settlement::settle($currency, $rates, $conversionFee);
+        $this->settings->settlement->settle($currency, $rates, $conversionFee);
     }
 
     /**
@@ -1687,7 +1741,7 @@ final class StripeFake
      */
     public function acceptsSmallAmounts(): void
     {
-        ChargeLimits::acceptSmall(true);
+        $this->settings->takesSmallAmounts = true;
     }
 
     /**
@@ -1707,6 +1761,8 @@ final class StripeFake
      */
     public function checkout(string $session): CheckoutPage
     {
+        AccountSettings::use($this->settings);
+
         return new CheckoutPage($this->checkout, Checkout::idIn($session));
     }
 
@@ -1719,6 +1775,8 @@ final class StripeFake
      */
     public function openPaymentLink(string $link): CheckoutPage
     {
+        AccountSettings::use($this->settings);
+
         return $this->checkout($this->paymentLinks->open($link, $this->events->version()));
     }
 
@@ -1748,10 +1806,13 @@ final class StripeFake
      * @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver  Sends one to your application.
      * @param  string  $secret  The signing secret that your application checks with.
      * @param  list<string>  $types  Those that your endpoint listens to, such as 'invoice.paid'. All of them when it is ['*'].
+     * @param  bool|null  $connect  Stripe sends the events of connected accounts only to an endpoint made for them, and no others to that one. True
+     *                              when yours is such an endpoint, and null when you have one of each at the same address.
      * @return list<WebhookEvent> The delivered ones.
      */
-    public function deliverWebhooks(callable $deliver, #[SensitiveParameter] string $secret = 'whsec_test', array $types = ['*']): array
+    public function deliverWebhooks(callable $deliver, #[SensitiveParameter] string $secret = 'whsec_test', array $types = ['*'], ?bool $connect = false): array
     {
+        $this->events->ensureAreTypes($types);
         $this->catchUp();
         if ($this->isDelivering) {
             return []; // The call that is going on does it.
@@ -1764,7 +1825,7 @@ final class StripeFake
         $done = $failed = [];
         try {
             while (true) {
-                $new = $this->nextWebhooks($types);
+                $new = $this->nextWebhooks($types, $connect);
                 if ($new === [] && $failed === []) {
                     return $done;
                 }
@@ -1792,7 +1853,7 @@ final class StripeFake
                 }
             }
         } catch (Throwable $refusal) {
-            $this->delivered = $this->arrivals->are('in_order') ? $this->delivered - 1 : $start;
+            $this->delivered = $this->arrivals->are('in_order') && isset($event) ? $this->before($event) : $start;
 
             throw $refusal;
         } finally {
@@ -1822,6 +1883,9 @@ final class StripeFake
     public function webhooksArrive(string $how, int $seed = 1): void
     {
         $this->arrivals->change($how, $seed);
+        foreach ($this->others as $other) {
+            $other->arrivals->follow($this->arrivals);
+        }
     }
 
     /**
@@ -1848,17 +1912,31 @@ final class StripeFake
      * @param  list<string>  $types
      * @return list<WebhookEvent>
      */
-    private function nextWebhooks(array $types): array
+    private function nextWebhooks(array $types, ?bool $connect): array
     {
         $new = [];
-        while ($this->delivered < count($this->events->sent) && ($new === [] || ! $this->arrivals->are('in_order'))) {
-            $event = $this->events->sent[$this->delivered++];
-            if (in_array('*', $types, true) || in_array($event->type, $types, true)) {
-                $new[] = $event;
+        $from = $connect === null ? min($this->delivered) : $this->delivered[(int) $connect];
+        for ($place = $from; $place < count($this->events->sent) && ($new === [] || ! $this->arrivals->are('in_order')); $place++) {
+            $event = $this->events->sent[$place];
+            $isConnect = (int) ($event->account !== null);
+            foreach ($connect === null ? [0, 1] : [(int) $connect] as $endpoint) {
+                $isNew = $place >= $this->delivered[$endpoint];
+                $this->delivered[$endpoint] = max($this->delivered[$endpoint], $place + 1);
+                if ($endpoint === $isConnect && $isNew && (in_array('*', $types, true) || in_array($event->type, $types, true))) {
+                    $new[] = $event;
+                }
             }
         }
 
         return $new;
+    }
+
+    /** @return array{int, int} So that the next call begins with this event again. */
+    private function before(WebhookEvent $event): array
+    {
+        $place = (int) array_search($event, $this->events->sent, true);
+
+        return [min($this->delivered[0], $place), min($this->delivered[1], $place)];
     }
 
     /** @param  callable(SignedWebhook, WebhookEvent): mixed  $deliver */
@@ -1922,9 +2000,11 @@ final class StripeFake
     {
         self::ensureEventsHave($version);
         $this->catchUp();
+        $this->events->ensureAreTypes($types);
+        $isBegun = isset($this->events->compared[$version]);
         $before = $this->events->compared[$version] ??= count($this->events->sent);
 
-        return new WebhookUpgrade($version, $types, $before, function () use ($before): array {
+        return new WebhookUpgrade($version, $types, $before, $isBegun, function () use ($before): array {
             $this->catchUp();
 
             return array_slice($this->events->sent, $before);
@@ -2007,7 +2087,10 @@ final class StripeFake
      */
     public function respondTo(string $method, string $path, array $body, int $status = 200): void
     {
-        if (preg_match('#^/[^?\s]+$#', $path) !== 1) {
+        if (! in_array(strtoupper($method), ['GET', 'POST', 'DELETE'], true)) {
+            throw new StripeFakeException("'{$method}' would never match. Stripe has GET, POST and DELETE.");
+        }
+        if (preg_match('#^/(v\d+|oauth)(/[^/?\s]+)+$#', $path) !== 1) {
             throw new StripeFakeException("'{$path}' would never match. Give the path alone, such as '/v1/coupons', without a host or query string.");
         }
 
@@ -2018,6 +2101,18 @@ final class StripeFake
     public function requests(): array
     {
         return $this->client->requests;
+    }
+
+    /**
+     * Also those with the keys of accountWithKey().
+     *
+     * @internal
+     *
+     * @return list<RecordedRequest>
+     */
+    public function requestsOfAllAccounts(): array
+    {
+        return [...$this->requests(), ...array_merge(...array_map(fn (self $other): array => $other->requestsOfAllAccounts(), array_values($this->others)))];
     }
 
     /** @return list<Capture> Every time money was taken on any account, including automatic captures. */
@@ -2086,6 +2181,10 @@ final class StripeFake
      */
     private function of(array $movements, ?string $account): array
     {
+        if ($account !== null && preg_match('/^acct_\w+$/', $account) !== 1) {
+            throw new StripeFakeException("'{$account}' is not the ID of an account. Give one such as acct_123, or null for your own.");
+        }
+
         return array_values(array_filter($movements, fn (Capture|RefundRecord $movement): bool => $movement->account === $account));
     }
 
@@ -2094,6 +2193,9 @@ final class StripeFake
     {
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
             throw new StripeFakeException("'{$currency}' is not a currency as Stripe writes it. Use lowercase, such as 'gbp'.");
+        }
+        if (! ChargeLimits::isCurrency($currency)) {
+            throw new StripeFakeException("Stripe has no currency '{$currency}'.");
         }
 
         return array_sum(array_map(

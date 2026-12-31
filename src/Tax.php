@@ -330,7 +330,7 @@ final class Tax implements Endpoints
             ?? $this->place($customer->address, 'billing_address')
             ?? $this->place($this->vault->card($card ?? $customer->defaultPaymentMethod)?->place(), 'payment_method');
 
-        return $found ?? ($customer->ipAddress === null ? null : $this->placeOf($customer->ipAddress, $customer));
+        return $found ?? ($customer->ipAddress === null ? null : $this->placeOf($customer->ipAddress, "give the customer {$customer->id} an address"));
     }
 
     /**
@@ -340,7 +340,7 @@ final class Tax implements Endpoints
      *
      * @return array{country: string, state: string|null, city: null, source: string}|null
      */
-    private function placeOf(string $ipAddress, Customer $customer): ?array
+    private function placeOf(string $ipAddress, string $otherwise): ?array
     {
         if (array_key_exists($ipAddress, $this->addresses)) {
             $place = $this->addresses[$ipAddress];
@@ -351,7 +351,7 @@ final class Tax implements Endpoints
             return null;
         }
 
-        throw new StripeFakeException("stripe-fake does not know where the IP address {$ipAddress} is. Say so with \$stripe->locatesIpAddress('{$ipAddress}', 'GB'), or give the customer {$customer->id} an address.");
+        throw new StripeFakeException("stripe-fake does not know where the IP address {$ipAddress} is. Say so with \$stripe->locatesIpAddress('{$ipAddress}', 'GB'), or {$otherwise}.");
     }
 
     public function hasCountry(Customer $customer, ?string $card = null): bool
@@ -521,10 +521,8 @@ final class Tax implements Endpoints
             throw StripeError::refusedValue('The shipping rate has no tax_behavior. Set it to exclusive or inclusive.', 'shipping_cost[shipping_rate]');
         }
         $currency = strtolower(is_string($given['currency'] ?? null) ? $given['currency'] : '');
-        $fixed = $rate->map('fixed_amount');
-        $options = is_array($fixed['currency_options'] ?? null) ? $fixed['currency_options'] : [];
-        $amount = ($fixed['currency'] ?? null) === $currency ? $fixed['amount'] ?? null : (is_array($options[$currency] ?? null) ? $options[$currency]['amount'] ?? null : null);
-        if (! is_int($amount)) {
+        $amount = ShippingRates::amount($rate, $currency);
+        if ($amount === null) {
             throw StripeError::refusedValue("The shipping rate has no amount in {$currency}.", 'shipping_cost[shipping_rate]');
         }
 
@@ -638,6 +636,10 @@ final class Tax implements Endpoints
         $address = is_array($details['address'] ?? null) ? $details['address'] : [];
         [$country, $state, $city] = array_map(fn (string $name): ?string => is_string($address[$name] ?? null) && $address[$name] !== '' ? $address[$name] : null, ['country', 'state', 'city']);
         $place = ['country' => $country, 'state' => $state, 'city' => $city];
+        if ($address === [] && is_string($details['ip_address'])) {
+            $place = $this->ofAddress($details['ip_address']);
+        }
+        self::ensureNear($given['tax_date'] ?? null);
         $exempt = match ($details['taxability_override']) {
             'customer_exempt' => 'exempt',
             'reverse_charge' => 'reverse',
@@ -683,7 +685,7 @@ final class Tax implements Endpoints
                 $breakdown[$key] ??= [
                     'amount' => 0,
                     'inclusive' => $isInclusive,
-                    'tax_rate_details' => ['country' => $address['country'] ?? null, 'flat_amount' => null, 'percentage_decimal' => self::decimal($rate), 'rate_type' => 'percentage', 'state' => $address['state'] ?? null, 'tax_type' => $of['type']],
+                    'tax_rate_details' => ['country' => $address['country'] ?? $place['country'], 'flat_amount' => null, 'percentage_decimal' => self::decimal($rate), 'rate_type' => 'percentage', 'state' => $address['state'] ?? $place['state'], 'tax_type' => $of['type']],
                     'taxability_reason' => $one['reason'],
                     'taxable_amount' => 0,
                 ];
@@ -736,6 +738,25 @@ final class Tax implements Endpoints
         return new Response(200, $this->library->add($calculation)->toArray($version));
     }
 
+    /** @return array{country: string|null, state: string|null, city: string|null} */
+    private function ofAddress(string $ipAddress): array
+    {
+        $found = $this->placeOf($ipAddress, 'send an address') ?? throw StripeError::rule("The provided IP address '{$ipAddress}' is private, loopback, or link-local. It's not possible to determine a location from these IP addresses. Update your integration to use your customer's public IP address.", 'customer_details[ip_address]');
+
+        return ['country' => $found['country'], 'state' => $found['state'], 'city' => null];
+    }
+
+    /** How far ahead Stripe Tax counts, in hours. Stripe also refuses a day before you switched it on, which the fake does not know. Checked in Stripe test mode on 2026-12-31. */
+    private const HOURS_AHEAD = 744;
+
+    private static function ensureNear(mixed $day): void
+    {
+        $latest = Clock::now() + self::HOURS_AHEAD * 3600;
+        if (is_int($day) && $day > $latest) {
+            throw StripeError::rule("`tax_date` must be before {$latest} (".self::HOURS_AHEAD.' hours from now).', 'tax_date');
+        }
+    }
+
     /** @param  list<mixed>  $lines */
     private static function ensureLines(array $lines): void
     {
@@ -765,12 +786,19 @@ final class Tax implements Endpoints
         $given = Input::read($request, $version, 'POST '.self::TRANSACTIONS.'/create_from_calculation');
         $id = is_string($given['calculation'] ?? null) ? $given['calculation'] : '';
         $calculation = $this->library->record('tax.calculation', $id, $request->account()) ?? throw StripeError::noSuch(400, 'tax calculation', $id, 'calculation');
+        if ($calculation->number('expires_at') <= Clock::now()) {
+            throw StripeError::rule("The tax calculation {$id} has expired.", 'calculation');
+        }
         foreach ($this->library->records('tax.transaction', $request->account()) as $transaction) {
             if ($transaction->text('_calculation') === $id) {
                 throw StripeError::rule("The tax transaction {$transaction->id} was made from {$id} already.", 'calculation');
             }
         }
         $this->ensureNew($given['reference'] ?? null, $request);
+        $date = $calculation->number('tax_date');
+        if (is_int($given['posted_at'] ?? null) && ($given['posted_at'] < $date || $given['posted_at'] > Clock::now())) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::rule("The field `posted_at` must be between {$date} (the calculation `tax_date`) and now.", 'posted_at');
+        }
         $lines = array_map(fn (Record $line): Record => new Record('tax.transaction_line_item', Id::make('tax_li'), $request->account(), ['reversal' => null, 'type' => 'transaction'] + $line->values), $this->linesOf($calculation));
 
         return $this->add($lines, [
@@ -814,6 +842,7 @@ final class Tax implements Endpoints
             '_calculation' => null,
             '_isFull' => $isFull,
             'metadata' => $given['metadata'] ?? [],
+            'posted_at' => Clock::now(),
             'reference' => $given['reference'] ?? '',
             'reversal' => ['original_transaction' => $original->id],
             'shipping_cost' => $wanted === null ? null : $wanted + $shipping,
@@ -856,7 +885,13 @@ final class Tax implements Endpoints
         if (array_filter($this->reversalsOf($original), fn (Record $reversal): bool => $reversal->is('_isFull') && $this->reversalsOf($reversal) === []) !== []) {
             throw StripeError::rule("The transaction {$original->id} was fully reversed already.", 'original_transaction');
         }
+        $seen = [];
         foreach (is_array($given['line_items'] ?? null) ? array_values($given['line_items']) : [] as $position => $line) {
+            $of = is_array($line) && is_string($line['original_line_item'] ?? null) ? $line['original_line_item'] : '';
+            if (isset($seen[$of])) { // Checked in Stripe test mode on 2026-12-31.
+                throw StripeError::rule("Each line item must have a unique `original_line_item`. The original_line_item '{$of}' was already used by line_items[{$seen[$of]}].", "line_items[{$position}][original_line_item]");
+            }
+            $seen[$of] = $position;
             foreach (['amount', 'amount_tax'] as $name) {
                 if (is_array($line) && self::whole($line[$name] ?? 0) > 0) {
                     throw StripeError::outOfRange("line_items[{$position}][{$name}]", PHP_INT_MIN, 0);
@@ -1090,7 +1125,10 @@ final class Tax implements Endpoints
 
     private function find(string $kind, string $id, RecordedRequest $request): Record
     {
-        return $this->library->record($kind, $id, $request->account()) ?? throw StripeError::noSuch(404, str_replace('.', ' ', $kind), $id, str_replace('tax.', '', $kind));
+        $found = $this->library->record($kind, $id, $request->account());
+
+        // "Retrieves a Tax Calculation object, if the calculation hasn't expired." https://docs.stripe.com/api/tax/calculations/retrieve
+        return $found !== null && ($kind !== 'tax.calculation' || $found->number('expires_at') > Clock::now()) ? $found : throw StripeError::noSuch(404, str_replace('.', ' ', $kind), $id, str_replace('tax.', '', $kind));
     }
 
     /**

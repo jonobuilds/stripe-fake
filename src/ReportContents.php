@@ -305,9 +305,14 @@ final readonly class ReportContents
         };
     }
 
+    private static function places(string $currency): int
+    {
+        return in_array(strtolower($currency), self::THREE_PLACES, true) ? 3 : ChargeLimits::places(strtolower($currency));
+    }
+
     public static function money(int $amount, string $currency): string
     {
-        $places = in_array(strtolower($currency), self::THREE_PLACES, true) ? 3 : ChargeLimits::places($currency);
+        $places = self::places($currency);
 
         return number_format($amount / 10 ** $places, $places, '.', '');
     }
@@ -315,7 +320,7 @@ final readonly class ReportContents
     /** An amount in a summary, which has two decimals in every currency. Checked in Stripe test mode on 2026-12-30. */
     public static function decimal(int $amount, string $currency): string
     {
-        return number_format($amount / (ChargeLimits::places($currency) === 0 ? 1 : 100), 2, '.', '');
+        return number_format($amount / 10 ** self::places($currency), 2, '.', '');
     }
 
     /** @param  list<string|null>  $cells */

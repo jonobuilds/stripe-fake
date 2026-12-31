@@ -62,6 +62,12 @@ final readonly class CheckoutMethods
         return new self($offers->choose($types, $params, 'session', $request->account(), $currency, $currency === null ? 'off_session' : null), $options);
     }
 
+    /** Those that take what the customer has to pay. */
+    public function forAmount(int $amount, string $currency): self
+    {
+        return new self($this->types->forAmount($amount, $currency, isPage: true), $this->options);
+    }
+
     /** @return array<string, array<string, mixed>|stdClass>|stdClass What the session says about each type: what was given, and what Stripe always says. */
     public function shown(): array|stdClass
     {

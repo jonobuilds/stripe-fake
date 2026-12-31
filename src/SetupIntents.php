@@ -115,6 +115,7 @@ final class SetupIntents implements Endpoints
     {
         $setup = $this->setups[$id];
         $setup->automaticPaymentMethods = null; // Checkout shows them itself.
+        $setup->isOfCheckout = true;
         $setup->types = $setup->types->ofSession($types);
         $setup->onBehalfOf = $onBehalfOf;
     }
@@ -239,6 +240,9 @@ final class SetupIntents implements Endpoints
         $setup = $this->find($id, $request);
         if (in_array($setup->status, ['succeeded', 'canceled'], true)) {
             throw StripeError::unexpectedSetupState($setup, $version, "This SetupIntent cannot be canceled because its status is {$setup->status}.");
+        }
+        if ($setup->isOfCheckout) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::rule('You cannot cancel SetupIntents created by Checkout. Try expiring the Checkout Session instead if it is still eligible for expiry. See https://stripe.com/docs/api/checkout/sessions/expire for more details.');
         }
         $setup->cancel($reason);
         $this->vault->wasGivenUp($setup->paymentMethod);
@@ -486,6 +490,7 @@ final class SetupIntents implements Endpoints
             if (RedirectMethods::isKnown($type) && ! in_array($setup->usage, RedirectMethods::usages($type), true)) {
                 throw StripeError::cannotSave($type, $setup->usage, 'setup_intent_invalid_parameter');
             }
+            self::ensureStays($setup, $type);
             $setup->types = $setup->types->including($type);
         }
         $setup->start();
@@ -639,6 +644,14 @@ final class SetupIntents implements Endpoints
         return new Response(200, $setup->toArray($version), isLost: $planned->outcome === Outcome::SucceedsButLosesResponse);
     }
 
+    /** Refuses what sends the customer to another page when the application does not want that. Checked in Stripe test mode on 2026-12-31. */
+    private static function ensureStays(SetupIntent $setup, string $type): void
+    {
+        if (($setup->automaticPaymentMethods['allow_redirects'] ?? null) === 'never' && RedirectMethods::isKnown($type) && $type !== RedirectMethods::LINK && RedirectMethods::needsReturnUrl($type)) {
+            throw StripeError::rule("The PaymentMethod provided ({$type}) is not allowed for this SetupIntent, because it sends the customer to another page and automatic_payment_methods[allow_redirects] is never.", code: 'setup_intent_invalid_parameter');
+        }
+    }
+
     /**
      * A bank account, or a payment method such as PayPal. Checked in Stripe test mode on 2026-12-28 and 2026-12-30.
      *
@@ -660,6 +673,7 @@ final class SetupIntents implements Endpoints
         if ($leaves && ! $account->isApprovedAhead && RedirectMethods::needsReturnUrl($type) && ! $params->has('return_url')) {
             throw StripeError::missingReturnUrl();
         }
+        self::ensureStays($setup, $type);
         if ($type === PaymentTypes::ACSS && ! isset($setup->types->wantedFor($type)['mandate_options'])) {
             throw StripeError::refusedValue('Saving an account for acss_debit needs payment_method_options[acss_debit][mandate_options].');
         }

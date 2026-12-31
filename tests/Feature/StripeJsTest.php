@@ -192,3 +192,58 @@ it('refuses a confirmation token whose types the payment does not name', functio
         ->and($automatic->body)->toContain('uses automatic payment methods')
         ->and($named->status)->toBe(200, $named->body);
 })->with([['/v1/payment_intents', ['amount' => 5000, 'currency' => 'usd']], ['/v1/setup_intents', []]]);
+
+// The tests below: compared with Stripe.js in test mode on 2026-12-31.
+it('refuses a payment that is not like the elements of the page', function (array $elements, array $intent, ?string $message, string $param = '') {
+    $server = new Server;
+    $isSetup = array_key_exists('usage', $intent) || $intent === ['setup'];
+    $one = askAsShop($server, 'POST', $isSetup ? '/v1/setup_intents' : '/v1/payment_intents', ($intent === ['setup'] ? [] : $intent) + (isset($intent['allowed_payment_method_types']) ? [] : ['automatic_payment_methods' => ['enabled' => 'true']]) + ($isSetup ? [] : ['amount' => 5000, 'currency' => 'usd']));
+
+    $answer = pageGets($server, ['do' => 'confirm', 'secret' => $one->client_secret, 'elements' => $elements] + typedCard());
+
+    if ($message === null) {
+        expect($answer[$isSetup ? 'setupIntent' : 'paymentIntent']['status'])->toBe('succeeded');
+    } else {
+        expect($answer['error'])->toMatchArray(['type' => 'invalid_request_error', 'message' => $message] + ($param === '' ? [] : ['param' => $param]))
+            ->and($answer['error'][$isSetup ? 'setup_intent' : 'payment_intent']['status'])->toBe('requires_payment_method');
+    }
+})->with([
+    'the same' => [['mode' => 'payment', 'currency' => 'usd'], [], null],
+    'a subscription' => [['mode' => 'subscription', 'currency' => 'usd', 'usage' => 'off_session'], ['setup_future_usage' => 'off_session'], null],
+    'a subscription with a trial' => [['mode' => 'subscription', 'currency' => 'usd', 'usage' => 'off_session'], ['setup'], null],
+    'a setup' => [['mode' => 'setup', 'currency' => 'eur'], ['setup'], null],
+    'another currency' => [['mode' => 'payment', 'currency' => 'usd'], ['currency' => 'eur'], 'The provided currency (eur) does not match the expected currency (usd). Try confirming with a Payment Intent that is configured to use the same parameters as Stripe Elements.', 'currency'],
+    'a card that is not kept' => [['mode' => 'payment', 'currency' => 'usd', 'usage' => 'off_session'], [], 'The provided setup_future_usage (null) does not match the expected setup_future_usage (off_session). Try confirming with a Payment Intent that is configured to use the same parameters as Stripe Elements.', 'setup_future_usage'],
+    'a card that is kept' => [['mode' => 'payment', 'currency' => 'usd'], ['setup_future_usage' => 'off_session'], 'The provided setup_future_usage (off_session) does not match the expected setup_future_usage (null). Try confirming with a Payment Intent that is configured to use the same parameters as Stripe Elements.', 'setup_future_usage'],
+    'another capture' => [['mode' => 'payment', 'currency' => 'usd'], ['capture_method' => 'manual'], 'The provided capture_method (manual) does not match the expected capture_method (automatic). Try confirming with a Payment Intent that is configured to use the same parameters as Stripe Elements.', 'capture_method'],
+    'another usage' => [['mode' => 'setup', 'currency' => 'usd', 'usage' => 'on_session'], ['usage' => 'off_session'], 'The provided usage (off_session) does not match the expected setup_future_usage (on_session). Try confirming with a Setup Intent that is configured to use the same parameters as Stripe Elements.', 'usage'],
+    'a setup for a payment' => [['mode' => 'payment', 'currency' => 'usd'], ['setup'], 'Payment details were collected through Stripe Elements in `payment` mode and cannot be confirmed with a Setup Intent.'],
+    'a payment for a setup' => [['mode' => 'setup', 'currency' => 'usd'], [], 'Payment details were collected through Stripe Elements in `setup` mode and cannot be confirmed with a Payment Intent.'],
+    'types that only the page names' => [['mode' => 'payment', 'currency' => 'usd', 'named' => 'payment_method_types', 'types' => ['card']], [], 'Payment details were collected through Stripe Elements using payment_method_types and cannot be confirmed through the API configured with automatic payment methods or allowed_payment_method_types.'],
+    'types that only the payment names' => [['mode' => 'payment', 'currency' => 'usd'], ['allowed_payment_method_types' => ['card']], 'Payment details were collected through Stripe Elements using automatic payment methods and cannot be confirmed through the API configured with payment_method_types or allowed_payment_method_types.'],
+]);
+
+it('shows no form for a payment that is over, or too small', function () {
+    $server = new Server;
+    $payment = askAsShop($server, 'POST', '/v1/payment_intents', ['amount' => 5000, 'currency' => 'usd']);
+    askAsShop($server, 'POST', "/v1/payment_intents/{$payment->id}/cancel");
+    $open = fn (string $release): array => pageGets($server, ['do' => 'open', 'release' => $release, 'secret' => $payment->client_secret]);
+    $sum = fn (int $amount): array => pageGets($server, ['do' => 'open', 'release' => 'endive', 'mode' => 'payment', 'currency' => 'usd', 'amount' => $amount]);
+
+    expect($open('endive')['error']['message'])->toStartWith('This PaymentIntent is in a terminal state and cannot be used to initialize Elements.')
+        ->and($open('basil'))->not->toHaveKey('error')
+        ->and($sum(10)['error'])->toMatchArray(['type' => 'validation_error'])
+        ->and($sum(5000))->not->toHaveKey('error');
+});
+
+it('takes no tax of what is sold once with the next payment of a plan', function () {
+    $server = new Server;
+    $rate = askAsShop($server, 'POST', '/v1/tax_rates', ['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => 'false'])->id;
+    $line = fn (int $amount, array $more = []): array => ['quantity' => 1, 'tax_rates' => [$rate], 'price_data' => ['currency' => 'gbp', 'unit_amount' => $amount, 'product_data' => ['name' => 'Tea']] + $more];
+    $session = teaSession($server, ['mode' => 'subscription', 'line_items' => [$line(1000, ['recurring' => ['interval' => 'month']]), $line(5000)]]);
+
+    $next = pageGets($server, ['do' => 'session', 'secret' => $session->client_secret])['session']['recurring']['dueNext'];
+
+    expect($next['total']['minorUnitsAmount'])->toBe(1200)
+        ->and($next['taxExclusive']['minorUnitsAmount'])->toBe(200);
+});

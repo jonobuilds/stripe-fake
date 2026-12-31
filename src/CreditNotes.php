@@ -54,7 +54,7 @@ final readonly class CreditNotes implements Endpoints
         $this->library->add($note);
         $invoice->creditNotes++;
         $this->events->record('credit_note.created', $note);
-        $this->billing->credit($invoice, $total, $before);
+        $this->billing->credit($invoice, $total, $before, $note);
 
         return new Response(200, $note->toArray($version));
     }
@@ -159,14 +159,14 @@ final readonly class CreditNotes implements Endpoints
         }
         $isPaid = $invoice->status === 'paid';
         $total = $sums['total'] + ($shipping['amount_total'] ?? 0);
-        if ($total > $invoice->amountDue() - $invoice->creditedAfter) {
+        if ($total > $invoice->creditable()) {
             throw StripeError::billingRule('The credit note is for more than what is left of the invoice.');
         }
         if ($isPreview && $isPaid && array_intersect_key($given, ['credit_amount' => 1, 'out_of_band_amount' => 1, 'refund' => 1, 'refund_amount' => 1, 'refunds' => 1]) === []) {
             $given['out_of_band_amount'] = $total; // Only a preview need not say where it goes. Checked in Stripe test mode on 2026-12-30.
         }
         // What is still open is lowered first, and only the rest was paid already. Checked in Stripe test mode on 2026-12-30.
-        $before = $isPaid ? 0 : min($total, $invoice->rest());
+        $before = $invoice->creditedFirst($total);
         $this->ensureCovered($given, $total - $before);
         $off = $this->discounts($lines);
         $taxes = $this->taxes($lines, $shipping === null ? [] : $invoice->sums()->taxes[Sums::SHIPPING] ?? []);
@@ -349,6 +349,13 @@ final readonly class CreditNotes implements Endpoints
         $refund = $this->library->find('refund', $id, $invoice->account);
         if (! $refund instanceof Refund) {
             throw StripeError::noSuch(400, 'refund', $id, $param);
+        }
+        $payments = [$invoice->payment, ...array_map(fn (InvoiceAttachment $one): PaymentIntent|Record => $one->payment, $invoice->attachments())];
+        if (! in_array($refund->payment, $payments, true)) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::refusedValue("You can only link a refund associated with the invoice's charge.", $param);
+        }
+        if ($amount !== null && $amount > $refund->amount) {
+            throw StripeError::refusedValue("The refund {$id} is for {$refund->amount}, so {$amount} is too much.", $param);
         }
         foreach ($this->library->records('credit_note', $invoice->account) as $note) {
             if ($note->text('refund') === $id || in_array($id, array_column($note->map('refunds'), 'refund'), true)) {

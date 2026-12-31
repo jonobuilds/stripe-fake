@@ -159,7 +159,7 @@ final readonly class Disputes implements Deadlines, Endpoints
             $charge->announcedElsewhere = array_map(fn (array $shown): array => ['disputed' => true] + $shown, $charge->announcedElsewhere);
         }
         if (! $isInquiry) {
-            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", isAvailable: $charge->isAvailable, earlier: $charge->amountRefunded());
+            $this->move($dispute, -$amount, "Chargeback withdrawal for {$charge->id}", earlier: $charge->amountRefunded());
         }
         $this->events->record('charge.dispute.created', $dispute);
         if (! $isInquiry) {
@@ -309,7 +309,7 @@ final readonly class Disputes implements Deadlines, Endpoints
         }
         if ($isWon) {
             $dispute->values['is_charge_refundable'] = true;
-            $this->move($dispute, $dispute->number('amount'), 'Chargeback reversal for '.$dispute->text('charge'), isAvailable: false);
+            $this->move($dispute, $dispute->number('amount'), 'Chargeback reversal for '.$dispute->text('charge'));
         }
         $this->close($dispute, $isWon ? 'won' : 'lost', isByYou: false);
         if ($isWon) {
@@ -328,7 +328,7 @@ final readonly class Disputes implements Deadlines, Endpoints
             'is_charge_refundable' => false,
             'payment_method_details' => ['card' => ['case_type' => 'chargeback', 'network_reason_code' => self::CODES[$dispute->text('reason') ?? ''] ?? null] + $card] + $details,
         ] + $dispute->values;
-        $this->move($dispute, -$dispute->number('amount'), 'Chargeback withdrawal for '.$dispute->text('charge'), isAvailable: false);
+        $this->move($dispute, -$dispute->number('amount'), 'Chargeback withdrawal for '.$dispute->text('charge'));
         $this->events->changed('charge.dispute.updated', $before, $dispute);
         $this->events->record('charge.dispute.funds_withdrawn', $dispute);
     }
@@ -395,10 +395,13 @@ final readonly class Disputes implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
         $dispute = $this->find('dispute', $id, $request, 'dispute');
-        if (in_array($dispute->text('status'), ['won', 'lost', 'warning_closed'], true) && isset($given['evidence'])) {
-            throw StripeError::rule("The dispute {$id} is closed, so it takes no more evidence.");
-        }
+        $isClosed = in_array($dispute->text('status'), ['won', 'lost', 'warning_closed'], true);
         $isSubmitted = ($given['submit'] ?? isset($given['evidence'])) === true;
+        // Without any evidence, it leaves a closed one as it is. Checked in Stripe test mode on 2026-12-31.
+        if ($isClosed && (isset($given['evidence']) || ($isSubmitted && ($dispute->map('evidence_details')['has_evidence'] ?? false) === true))) {
+            throw StripeError::rule('This dispute is already closed');
+        }
+        $isSubmitted = $isSubmitted && ! $isClosed;
         $before = clone $dispute;
         $dispute->values = Input::merge($dispute->values, array_diff_key($given, ['submit' => 1]));
         $evidence = $dispute->map('evidence');
@@ -447,13 +450,13 @@ final readonly class Disputes implements Deadlines, Endpoints
     }
 
     /** @param  int  $earlier  What was refunded before. */
-    private function move(Record $dispute, int $amount, string $description, bool $isAvailable, int $earlier = 0): void
+    private function move(Record $dispute, int $amount, string $description, int $earlier = 0): void
     {
         $id = Id::make('txn');
         $first = $dispute->map('balance_transactions')[0] ?? null;
         $isBack = $amount > 0 && $first instanceof Record;
         $charge = $this->library->find('charge', (string) $dispute->text('charge'), $dispute->account);
-        $this->balance->move($isBack ? 'return' : 'dispute', $id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $isAvailable, reported: $amount < 0 ? 'dispute' : 'dispute_reversal', earlier: $earlier, undoes: $isBack ? $first->id : null, settles: $charge instanceof Charge ? $charge->payment->settlesIn : null);
+        $this->balance->move($isBack ? 'return' : 'dispute', $id, 'adjustment', $dispute->id, $amount, (string) $dispute->text('currency'), $description, $dispute->account, $amount < 0 && $charge instanceof Charge && $this->balance->hasSettled($charge), reported: $amount < 0 ? 'dispute' : 'dispute_reversal', earlier: $earlier, undoes: $isBack ? $first->id : null, settles: $charge instanceof Charge ? $charge->payment->settlesIn : null);
         $transaction = $this->library->record('balance_transaction', $id, $dispute->account);
         $dispute->values['balance_transactions'] = [...$dispute->map('balance_transactions'), $transaction];
     }

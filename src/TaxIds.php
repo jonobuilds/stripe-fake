@@ -25,12 +25,28 @@ final readonly class TaxIds implements Endpoints
     /** Those that Stripe checks with a government. The others stay unavailable. */
     private const VERIFIED = ['au_abn', 'eu_vat', 'gb_vat'];
 
-    /** What a value has to look like, for the types that applications use most. Stripe knows more of them. */
+    /** Prefixes of VAT numbers that are not the code of a country. */
+    private const COUNTRIES = ['EL' => 'GR', 'XI' => 'GB'];
+
+    /**
+     * What a value has to look like. Of each type, one that Stripe takes and one that it refuses were checked in test mode on 2026-12-31. Spaces,
+     * dots, dashes and slashes do not count, and neither do capitals. Any other type takes everything with a letter or a digit.
+     *
+     * @link https://docs.stripe.com/billing/customer/tax-ids#supported-tax-id
+     */
     private const PATTERNS = [
-        'au_abn' => '/^\d{11}$/', 'ca_bn' => '/^\d{9}$/', 'ch_vat' => '/^CHE-?\d{3}\.?\d{3}\.?\d{3} ?(MWST|TVA|IVA)$/', 'eu_vat' => '/^[A-Z]{2}[A-Z0-9]{2,13}$/',
-        'gb_vat' => '/^(GB|XI)?(\d{9}|\d{12}|GD\d{3}|HA\d{3})$/', 'in_gst' => '/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}$/', 'no_vat' => '/^\d{9}MVA$/',
-        'nz_gst' => '/^\d{8,9}$/', 'us_ein' => '/^\d{2}-?\d{7}$/',
+        'ae_trn' => '\d{15}', 'au_abn' => '\d{11}', 'au_arn' => '\d{12}', 'bg_uic' => '\d{9}(\d{4})?', 'br_cnpj' => '[A-Z0-9]{12}\d{2}', 'br_cpf' => '\d{11}', 'ca_bn' => '\d{9}',
+        'ca_gst_hst' => '\d{9}RT\d{4}', 'ca_qst' => '\d{10}TQ\d{4}', 'ch_uid' => 'CHE\d{9}(HR)?', 'ch_vat' => 'CHE\d{9}(MWST|TVA|IVA)', 'cl_tin' => '\d{7,8}[0-9K]', 'co_nit' => '\d{9,10}',
+        'es_cif' => '[A-Z]\d{7}[A-Z0-9]', 'eu_oss_vat' => 'EU\d{9}', 'eu_vat' => self::EU_VAT, 'gb_vat' => '(GB)?(\d{9}|\d{12}|GD\d{3}|HA\d{3})', 'hk_br' => '\d{8}', 'hr_oib' => '\d{11}', 'hu_tin' => '\d{11}',
+        'id_npwp' => '\d{15,16}', 'il_vat' => '\d{9}', 'in_gst' => '\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}', 'is_vat' => '\d{5,6}', 'jp_cn' => '\d{13}', 'jp_rn' => '\d{5}', 'jp_trn' => 'T\d{13}', 'kr_brn' => '\d{10}',
+        'li_uid' => 'CHE\d{9}', 'mx_rfc' => '[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}', 'my_sst' => '[A-Z]\d{14}', 'no_vat' => '\d{9}MVA', 'nz_gst' => '\d{8,9}', 'ro_tin' => '\d{13}', 'ru_inn' => '\d{10}(\d{2})?', 'sa_vat' => '\d{15}',
+        'sg_gst' => 'M\d{8}X', 'sg_uen' => '(\d{8,9}|[TSR]\d{2}[A-Z]{2}\d{4})[A-Z]', 'si_tin' => '\d{8}', 'th_vat' => '\d{13}', 'tr_tin' => '\d{10}', 'tw_vat' => '\d{8}', 'ua_vat' => '\d{9}|\d{12}', 'us_ein' => '\d{9}',
+        'za_vat' => '4\d{9}',
     ];
+
+    /** The numbers of each country in the EU, and of the United Kingdom, for which Stripe takes them too. */
+    private const EU_VAT = 'ATU\d{8}|BE[01]\d{9}|BG\d{9,10}|CY\d{8}[A-Z]|CZ\d{8,10}|DE\d{9}|DK\d{8}|EE\d{9}|EL\d{9}|ES[A-Z0-9]\d{7}[A-Z0-9]|FI\d{8}|FR[A-Z0-9]{2}\d{9}|HR\d{11}|HU\d{8}'
+        .'|IE\d[A-Z0-9]\d{5}[A-Z]{1,2}|IT\d{11}|LT(\d{9}|\d{12})|LU\d{8}|LV\d{11}|MT\d{8}|NL[A-Z0-9]{9}B[A-Z0-9]{2}|PL\d{10}|PT\d{9}|RO\d{2,10}|SE\d{12}|SI\d{8}|SK\d{10}|(GB|XI)(\d{9}|\d{12}|GD\d{3}|HA\d{3})';
 
     /** That a customer has. Checked in Stripe test mode on 2026-12-31. */
     public const MOST = 5;
@@ -105,7 +121,7 @@ final readonly class TaxIds implements Endpoints
         self::ensureValid($type, $value, $param);
 
         return new Record('tax_id', Id::make('txi'), $account, [
-            'country' => $type === 'eu_vat' ? substr($value, 0, 2) : strtoupper(substr($type, 0, 2)),
+            'country' => $type === 'eu_vat' ? self::COUNTRIES[$prefix = strtoupper(substr($value, 0, 2))] ?? $prefix : strtoupper(substr($type, 0, 2)),
             'customer' => $customer,
             'owner' => $customer === null ? $owner : ['customer' => $customer, 'type' => 'customer'],
             'type' => $type,
@@ -116,8 +132,9 @@ final readonly class TaxIds implements Endpoints
 
     public static function ensureValid(string $type, string $value, string $param): void
     {
-        if (preg_match(self::PATTERNS[$type] ?? '/./', $value) !== 1) {
-            throw StripeError::rule("The value is not a valid tax ID of the type {$type}.", $param, 'tax_id_invalid');
+        $plain = (string) preg_replace('/[\s.\-\/]/', '', $value);
+        if (preg_match('/^('.(self::PATTERNS[$type] ?? '.*[a-z0-9].*').')$/iu', $plain) !== 1) {
+            throw StripeError::rule("Invalid value for {$type}.", $param, 'tax_id_invalid');
         }
     }
 

@@ -32,6 +32,9 @@ final class InvoiceItem
 
     public bool $isDiscountable = true;
 
+    /** Whether it costs nothing because a trial comes first. */
+    public bool $isInTrial = false;
+
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 

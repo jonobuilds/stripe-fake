@@ -27,6 +27,10 @@ final readonly class Browser
     {
         $payment = $this->startPaying($method);
         $this->ensureNoDebit($payment, 'pays');
+        $card = $this->payments->methodOf($payment);
+        if ($card?->type() === PaymentTypes::CARD && TestCards::refusal($card->testCard, takesMoney: true) !== null) {
+            throw new StripeFakeException("Banks or Stripe always decline a payment with {$card->testCard}. Use declines() for that, or pay with another card, such as pays('pm_card_visa').");
+        }
         $this->payments->succeed($payment);
         $this->payments->announce($payment);
     }
@@ -172,6 +176,13 @@ final readonly class Browser
         }
         if (RedirectMethods::isRefused($chosen)) {
             throw new StripeFakeException("Stripe has discontinued {$chosen}, so the customer cannot pay with it any more.");
+        }
+        if (($payment->automaticPaymentMethods['allow_redirects'] ?? null) === 'never' && RedirectMethods::isKnown($chosen) && $chosen !== RedirectMethods::LINK && RedirectMethods::needsReturnUrl($chosen)) {
+            throw new StripeFakeException("The customer cannot pay {$this->id} with {$chosen}, which sends them to another page, because the payment has automatic_payment_methods[allow_redirects]=never.");
+        }
+        $limit = RedirectMethods::outsideLimits($chosen, $payment->amount, $payment->currency);
+        if ($limit !== null) {
+            throw new StripeFakeException("The customer cannot pay {$this->id} with {$chosen}. {$limit->getMessage()}");
         }
         try {
             $this->payments->useMethod($payment, $method);

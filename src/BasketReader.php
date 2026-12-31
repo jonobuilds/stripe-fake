@@ -35,7 +35,7 @@ final readonly class BasketReader
         foreach (array_values($given) as $position => $one) {
             $place = $position + $first;
             $one = is_array($one) ? $one : [];
-            $price = $this->price($one, $account, $place);
+            $price = $this->price($one, $account, $place, $for);
             if ($wanted !== null) {
                 $price = $price->in($wanted) ?? throw StripeError::refusedValue("The price {$price->id} is in {$price->currency}, and has no option for {$wanted}.", "line_items[{$place}]".(isset($one['price']) ? '[price]' : '[price_data]'));
             }
@@ -48,6 +48,7 @@ final readonly class BasketReader
             }
             $count = $this->quantity(is_int($one['quantity'] ?? null) ? $one['quantity'] : null, $price, $for, "line_items[{$place}]");
             $item = new InvoiceItem('', $price, $count, $isTrial && $price->recurring !== null ? 0 : $price->custom['preset'] ?? $price->total($count), $account);
+            $item->isInTrial = $isTrial && $price->recurring !== null;
             $item->description = $this->catalogue->nameOf($price);
             $item->taxRates = $this->rates($one['tax_rates'] ?? null, $account, "line_items[{$place}][tax_rates]");
             $lines[] = $line = InvoiceLine::ofItem($item, $ids[$position] ?? null);
@@ -140,11 +141,19 @@ final readonly class BasketReader
     }
 
     /** @param  array<array-key, mixed>  $given */
-    private function price(array $given, ?string $account, int $place): Price
+    private function price(array $given, ?string $account, int $place, BasketKind $for): Price
     {
         $id = $given['price'] ?? null;
         if (is_string($id)) {
             $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, "line_items[{$place}][price]");
+
+            if ($this->catalogue->product($price->product, $account)?->isActive === false) { // Checked in Stripe test mode on 2026-12-31.
+                throw match ($for) {
+                    BasketKind::Quote => StripeError::rule("You cannot add deleted or archived products to a quote. Product {$price->product} is deleted or archived."),
+                    BasketKind::PaymentLink => StripeError::refusedValue('Payment Links cannot include a price with an inactive product.', "line_items[{$place}][price]"),
+                    BasketKind::Checkout => StripeError::refusedValue("Price `{$id}` is not available to be purchased because its product is not active.", "line_items[{$place}][price]"),
+                };
+            }
 
             return $price->isActive ? $price : throw StripeError::refusedValue("The price {$id} is not active.", "line_items[{$place}]");
         }

@@ -127,7 +127,7 @@ trait CheckoutChanges
         $session->values['shipping_options'] = array_map(function (mixed $option) use ($session, $currency): mixed {
             $rate = is_array($option) && is_string($option['shipping_rate'] ?? null) ? $this->library->record('shipping_rate', $option['shipping_rate'], $session->account) : null;
 
-            return $rate === null ? $option : ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id];
+            return $rate === null ? $option : ['shipping_amount' => ShippingRates::amount($rate, $currency) ?? 0, 'shipping_rate' => $rate->id];
         }, $session->map('shipping_options'));
         $this->refill($session, $cart, $basket);
     }

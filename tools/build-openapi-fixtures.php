@@ -310,6 +310,30 @@ function nestedLinks(string $path, array $schema, array $spec, int $depth = 0): 
     return $all;
 }
 
+/**
+ * How long each text in a request can be, where that is not the usual 5,000 characters. A star stands for a place in a list.
+ *
+ * @param  array<string, mixed>  $schema
+ * @return array<string, int>
+ */
+function textLengths(array $schema, string $name = ''): array
+{
+    $all = [];
+    foreach ([$schema, ...$schema['anyOf'] ?? []] as $one) {
+        if (($one['type'] ?? '') === 'string' && ! isset($one['enum']) && ($one['maxLength'] ?? 5000) !== 5000) {
+            $all[$name] = max($all[$name] ?? 0, $one['maxLength']);
+        }
+        $parts = ($one['properties'] ?? []) + (isset($one['items']) ? ['*' => $one['items']] : []) + (is_array($one['additionalProperties'] ?? null) ? ['*' => $one['additionalProperties']] : []);
+        foreach ($parts as $part => $of) {
+            foreach (textLengths($of, $name === '' ? (string) $part : "{$name}.{$part}") as $text => $length) {
+                $all[$text] = max($all[$text] ?? 0, $length);
+            }
+        }
+    }
+
+    return $all;
+}
+
 // Where a request says something about each type of payment method. It is long, and few requests have it, so it gets a file of its own.
 $optionPaths = ['/v1/payment_intents', '/v1/payment_intents/{intent}', '/v1/setup_intents', '/v1/checkout/sessions'];
 $allFields = $allLinks = $allRecordParameters = $allOptions = [];
@@ -396,6 +420,13 @@ foreach ($isOnlyFixtures ? array_intersect_key($sources, array_flip($fixtures)) 
             foreach (nestedLinks($object, $spec['components']['schemas'][$object], $spec) as $part => $links) {
                 $allLinks[$part][$version] = $links;
             }
+        }
+    }
+    $allLengths = []; // Of the newest version, for all of them.
+    foreach ($spec['paths'] as $path => $methods) {
+        $lengths = str_starts_with($path, '/v1/') ? textLengths(array_values($methods['post']['requestBody']['content'] ?? [])[0]['schema'] ?? []) : [];
+        if ($lengths !== []) {
+            $allLengths[preg_replace('/\{[^}]+\}/', '*', $path)] = $lengths;
         }
     }
     foreach ($optionPaths as $path) {
@@ -542,6 +573,10 @@ $written = [
     'record-parameters.php' => [$allRecordParameters, 'What the endpoints of records take'],
     'payment-method-options.php' => [$allOptions, 'What payment_method_options takes for each type of payment method'],
 ];
+ksort($allLengths);
+file_put_contents(__DIR__.'/../src/text-lengths.php', "<?php\n\ndeclare(strict_types=1);\n\n/*\n * How long a text in a request can be where that is not 5,000 characters, from Stripe's OpenAPI specification of the newest version.\n * Written by tools/build-openapi-fixtures.php, so do not change it by hand.\n */\n\nreturn [\n".implode('', array_map(
+    fn (string $path, array $lengths): string => "    '{$path}' => ".code($lengths).",\n", array_keys($allLengths), $allLengths,
+))."];\n");
 foreach ($written as $file => [$all, $about]) {
     ksort($all);
     $code = '';

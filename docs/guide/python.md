@@ -241,6 +241,8 @@ import stripe
 def global_stripe(stripe_fake, monkeypatch):
     monkeypatch.setattr(stripe, "api_key", stripe_fake.key)
     monkeypatch.setattr(stripe, "api_base", stripe_fake.url)
+    monkeypatch.setattr(stripe, "connect_api_base", stripe_fake.url)
+    monkeypatch.setattr(stripe, "meter_events_api_base", stripe_fake.url)
     monkeypatch.setattr(stripe, "upload_api_base", stripe_fake.url)
 ```
 
@@ -279,10 +281,10 @@ stripe_fake.call(["nextRefund"], ["staysPending"])
 
 | Method | What it does |
 | --- | --- |
-| `next_confirmation()` | `declines(code)`, `requires_action()` or `succeeds_but_loses_response()` |
+| `next_confirmation()` | `declines(code)`, `requires_action()` or `succeeds_but_loses_response(times)` |
 | `browser(payment_intent)` | `completes_authentication()` or `fails_authentication()` |
 | `subscription(id)` | `renews()`, `fails_to_renew(code)`, `trial_ends()`, `days_pass(days)` or `ends()` |
-| `checkout(session)` | `completes()`, `declines(code)` or `expires()` |
+| `checkout(session)` | `completes(card)`, `declines(code)` or `expires()` |
 | `time_passes("32 days")` | Lets time go by, with everything that is due in it. |
 | `captured(currency)`, `times_captured()` | The money taken so far, and how many times. |
 | `refunded(currency)`, `times_refunded()` | The same for refunds. |

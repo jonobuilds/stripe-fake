@@ -153,6 +153,7 @@ final class Checkout implements Deadlines, Endpoints
         $cart = new Cart($given, ($shipping === [] ? $basket : $basket->sentWith($shipping[0]))->taxed($tax), $version, CheckoutMethods::read($given, $request, $version, $this->offers, is_string($mode) ? $mode : '', $mode === 'setup' ? null : $basket->currency()));
         if ($cart->basket->custom() === null || $cart->basket->subtotal() > 0) { // The customer still has to choose what to pay.
             ChargeLimits::ensureTotal($cart->basket->total(), $cart->basket->currency(), $mode === 'subscription');
+            $cart->methods = $mode === 'payment' && $cart->basket->total() > 0 ? $cart->methods->forAmount($cart->basket->total(), $cart->basket->currency()) : $cart->methods;
             if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
                 throw StripeError::rule('The transfer_data[amount] of a Checkout Session cannot be more than its total.'); // Checked in Stripe test mode on 2026-12-29.
             }
@@ -352,7 +353,7 @@ final class Checkout implements Deadlines, Endpoints
                 throw StripeError::refusedValue("A price whose amount the customer chooses takes no {$name}.", $name);
             }
         }
-        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now(), isInCheckout: true));
+        $discounts = $this->discounts->read(Parameters::ofPage($request), new Purchase($customer->id ?? '', $request->account(), $basket->currency(), $basket->subtotal(), Clock::now()));
         $rates = $this->reader->rates($data['default_tax_rates'] ?? null, $request->account(), 'subscription_data[default_tax_rates]');
 
         return $basket->with(array_map(fn (Discount $discount): Discount => $discount->estimated(), $discounts), $rates, 0);
@@ -545,7 +546,7 @@ final class Checkout implements Deadlines, Endpoints
     /** The shipping counts for a minimum amount, and tax does not. Checked in Stripe test mode on 2026-12-29. */
     private function purchase(Record $session, Cart $cart): Purchase
     {
-        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, Clock::now(), isInCheckout: true);
+        return new Purchase($session->text('customer') ?? '', $session->account, $cart->basket->currency(), $cart->basket->subtotal() + $cart->basket->shipping, Clock::now());
     }
 
     /** Somebody else can have used a coupon or a code since the session got it. Stripe then takes it off the page. Checked in Stripe test mode on 2026-12-29. */
@@ -752,15 +753,21 @@ final class Checkout implements Deadlines, Endpoints
     /** Whether the page has this way to pay. When the session names no types, the fake cannot know which ones the account has, and takes every one. */
     private function ensureOffered(string $name, Record $session, Cart $cart): void
     {
-        if ($this->savedCard($name, $session) !== null) {
+        $saved = $this->savedCard($name, $session);
+        $card = $saved->testCard ?? $name;
+        if (TestCards::isKnown($card) && TestCards::refusal($card, $this->takesMoney($session->id)) !== null) {
+            throw new StripeFakeException("Banks or Stripe always decline {$card}. Use declines() for that, or complete the session with another card.");
+        }
+        $refusal = TestCards::isKnown($card) ? $cart->methods->refusal($card) : null;
+        if ($refusal !== null) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not take {$card}, because {$refusal}.");
+        }
+        if ($saved !== null) {
             return;
         }
         $isAccount = TestBankAccounts::isNamed($name);
         if (TestCards::isKnown($name) && ! $isAccount) {
             $type = PaymentTypes::CARD;
-            if (TestCards::decline($name) !== null) {
-                throw new StripeFakeException("Banks always decline {$name}. Use declines() for that, or complete the session with another card.");
-            }
         } elseif ($isAccount || RedirectMethods::isKnown($name)) {
             $type = $isAccount ? TestBankAccounts::type($name) : $name;
         } else {
@@ -769,14 +776,14 @@ final class Checkout implements Deadlines, Endpoints
         if (PaymentTypes::isSwitchedOff($type)) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}, because the test switched it off.");
         }
+        $limit = $session->text('mode') === 'payment' ? RedirectMethods::outsideLimits($type, $cart->basket->total(), $cart->basket->currency()) : null;
+        if ($limit !== null) {
+            throw new StripeFakeException("The page of the Checkout Session {$session->id} does not offer {$type}: {$limit->getMessage()}");
+        }
         if (! $cart->methods->offer($type)) {
             throw new StripeFakeException("The page of the Checkout Session {$session->id} does not have the payment method type {$type}. It has ".implode(', ', $cart->methods->types->types).'.');
         }
         if ($type === PaymentTypes::CARD) {
-            $refusal = $cart->methods->refusal($name);
-
-            $refusal === null || throw new StripeFakeException("The page of the Checkout Session {$session->id} does not take {$name}, because {$refusal}.");
-
             return;
         }
         $mode = $session->text('mode');
@@ -1088,6 +1095,7 @@ final class Checkout implements Deadlines, Endpoints
         }
         $payment->paymentMethod = $card->id;
         $payment->types = $payment->types->including($card->type());
+        $this->payments->lastAttempted = $payment;
         $this->charge($payment, $card, $session);
         if ($invoice !== null) {
             $payment->invoice = $invoice;

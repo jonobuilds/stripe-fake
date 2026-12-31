@@ -166,9 +166,13 @@ class NextConfirmation(_Part):
         """The customer has to authenticate first."""
         self._call("requiresAction")
 
-    def succeeds_but_loses_response(self) -> None:
-        """Stripe takes the money, but the answer never reaches your application."""
-        self._call("succeedsButLosesResponse")
+    def succeeds_but_loses_response(self, times: int = 1) -> None:
+        """Stripe takes the money, but the answer never reaches your application.
+
+        ``times`` is how many answers get lost. stripe-python tries again as often as its ``max_network_retries`` says,
+        and then gets the saved answer. With its 2 retries, 3 loses them all.
+        """
+        self._call("succeedsButLosesResponse", *([] if times == 1 else [times]))
 
 
 class Browser(_Part):

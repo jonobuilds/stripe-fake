@@ -58,6 +58,17 @@ final class StripeError extends Exception
     }
 
     /** @link https://docs.stripe.com/error-codes#api-key-expired */
+    public static function invalidKey(string $masked): self
+    {
+        return new self(401, ['type' => 'invalid_request_error', 'message' => "Invalid API Key provided: {$masked}"]);
+    }
+
+    /** Checked in Stripe test mode on 2026-12-31. */
+    public static function secretKeyRequired(): self
+    {
+        return self::invalidRequest(403, 'secret_key_required', 'This API call cannot be made with a publishable API key. Please use a secret API key. You can find a list of your API keys at https://dashboard.stripe.com/account/apikeys.');
+    }
+
     public static function expiredKey(string $redacted): self
     {
         return self::invalidRequest(401, 'api_key_expired', "Expired API Key provided: {$redacted}.");
@@ -440,10 +451,24 @@ final class StripeError extends Exception
         return ['type' => 'invalid_request_error', 'message' => 'Your account cannot currently make charges. To find out why charge creation is currently disabled, look for requirements which restrict the card_payments feature.'];
     }
 
-    /** Checked in Stripe test mode on 2026-12-29. */
-    public static function chargesDisabled(PaymentIntent|SetupIntent $intent, ApiVersion $version): self
+    /**
+     * A payment on behalf of an account that only gets transfers. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @return array{type: string, message: string}
+     */
+    public static function onlyTransfersError(): array
     {
-        return (new self(400, self::chargesDisabledError()))->about($intent, $version);
+        return ['type' => 'invalid_request_error', 'message' => 'You cannot create a charge with the `on_behalf_of` parameter set to a connected account with `transfers` but without the `card_payments` capability enabled.'];
+    }
+
+    /**
+     * Checked in Stripe test mode on 2026-12-29.
+     *
+     * @param  array{type: string, message: string}|null  $error
+     */
+    public static function chargesDisabled(PaymentIntent|SetupIntent $intent, ApiVersion $version, ?array $error = null): self
+    {
+        return (new self(400, $error ?? self::chargesDisabledError()))->about($intent, $version);
     }
 
     /** Checked in Stripe test mode on 2026-12-29, for a transfer and for transfer_data. */
@@ -540,7 +565,7 @@ final class StripeError extends Exception
     /** @link https://docs.stripe.com/error-codes#email-invalid */
     public static function invalidEmail(string $email, string $param): self
     {
-        return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}.", $param);
+        return self::invalidRequest(400, 'email_invalid', "Invalid email address: {$email}", $param);
     }
 
     /** Identity takes http too, and Financial Connections only https. Checked in Stripe test mode on 2026-12-30. */

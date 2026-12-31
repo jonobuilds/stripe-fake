@@ -1,33 +1,144 @@
 ---
-description: Update your tests from stripe-fake 0.15 to 0.16, with the changes that are likely to matter first.
+description: Update your tests from stripe-fake 0.16 to 0.17, with the changes that are likely to matter first.
 ---
 
 # Upgrade guide
 
-This page is about the step from 0.15 to 0.16. It begins with the changes that most tests can meet. Coming from 0.14? Also read [the step to 0.15](#upgrade-0-15) below. For an older version, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
+This page is about the step from 0.16 to 0.17. It begins with the changes that most tests can meet. Coming from an older version? Also read [the step to 0.16](#upgrade-0-16) and [the step to 0.15](#upgrade-0-15) below. Before that, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
 
-Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before.
+Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before. If a test fails after the update, look at your application first: this release finds mistakes that were hidden.
 
 ## High impact changes
 
 - [Updating the package](#updating-the-package)
+- [Webhooks of connected accounts](#webhooks-of-connected-accounts)
 
 ## Medium impact changes
 
-- [Invoices with more than ten lines](#invoices-with-more-than-ten-lines)
+- [Tests that could never fail](#tests-that-could-never-fail)
+- [Answers that get lost](#answers-that-get-lost)
+- [Cards that Stripe always declines](#cards-that-stripe-always-declines)
+- [Made-up tax IDs, email addresses and page addresses](#made-up-values)
+- [Keys that are not secret](#keys-that-are-not-secret)
 
 ## Low impact changes
 
-- [Tests that compare a whole object](#tests-that-compare-a-whole-object)
-- [Customers with more than five tax IDs](#customers-with-more-than-five-tax-ids)
-- [Older cards that expire](#older-cards-that-expire)
-- [Splash screens in Terminal](#splash-screens-in-terminal)
-- [The address of the local server](#the-address-of-the-local-server)
+- [Repeating a request after a day](#repeating-a-request-after-a-day)
+- [Amounts and time limits of payment methods](#amounts-and-time-limits)
+- [The available balance after a refund](#the-available-balance)
+- [Card forms and the customer portal](#card-forms-and-the-portal)
+- [JSON sent to the local server](#json-sent-to-the-local-server)
 - [Everything else](#everything-else)
+
+## Upgrading to 0.17 from 0.16 {#upgrade-0-17}
+
+### Updating the package
+
+**Likelihood of impact: high**
+
+Until 1.0, Composer does not go from 0.16 to 0.17 by itself. Ask for the new version, then run your tests:
+
+```bash
+composer require --dev jonobuilds/stripe-fake:^0.17
+```
+
+If you use the [local server](/guide/local-server) or a helper of another language, update that too. The [changelog](/reference/changelog#v0-17-0) says what is new in them.
+
+### Webhooks of connected accounts
+
+**Likelihood of impact: high** if you use Connect
+
+`deliverWebhooks` sends only the events of your own account, as an endpoint at Stripe does. Send the events of connected accounts to the endpoint that listens to them:
+
+```php
+$stripe->deliverWebhooks($toYourEndpoint);
+$stripe->deliverWebhooks($toYourConnectEndpoint, secret: 'whsec_connect', connect: true); // [!code ++]
+```
+
+If one address with one secret takes both, use `connect: null`. [Read more](/guide/connect#webhooks-of-connected-accounts).
+
+### Tests that could never fail
+
+**Likelihood of impact: medium**
+
+A mistake in a test now stops it at once: a mistyped event type, currency, account or path. Such a test checked nothing. Correct the name:
+
+```php
+$stripe->deliverWebhooks($deliver, types: ['invoice.payed']); // [!code --]
+$stripe->deliverWebhooks($deliver, types: ['invoice.paid']); // [!code ++]
+```
+
+`toHaveSentNothing` counts requests with every key, and an answer from `respondTo` that was never used fails the test if your application asked for nearly the same path.
+
+### Answers that get lost
+
+**Likelihood of impact: medium** if you use the local server
+
+After `succeedsButLosesResponse()`, JavaScript, Ruby and Go applications now see the lost connection. Before, their Stripe library sent the request again unseen, and a test of a double charge passed for the wrong reason. If your application tries again by itself, say how many answers get lost. [Read more](/guide/connection-problems#retries-in-other-languages).
+
+### Cards that Stripe always declines {#cards-that-stripe-always-declines}
+
+**Likelihood of impact: medium**
+
+A customer cannot pay on a page with a card such as `pm_card_chargeDeclined`. Say what happens instead:
+
+```php
+$stripe->checkout($session->id)->completes('pm_card_chargeDeclined'); // [!code --]
+$stripe->checkout($session->id)->declines('generic_decline'); // [!code ++]
+```
+
+### Made-up tax IDs, email addresses and page addresses {#made-up-values}
+
+**Likelihood of impact: medium**
+
+Stripe refuses a tax ID that does not look like one of its country, an email address without a domain, a page address without `https://` or `http://`, and metadata that is too long. So does the fake. Use values that Stripe would take, such as `GB123456789` and `ada@example.com`.
+
+### Keys that are not secret {#keys-that-are-not-secret}
+
+**Likelihood of impact: medium**
+
+A client with a publishable key, or a key that does not begin as Stripe's do, is refused. If your tests use a made-up key, let it begin with `sk_test_`.
+
+### Repeating a request after a day {#repeating-a-request-after-a-day}
+
+**Likelihood of impact: low**
+
+An idempotency key is forgotten after 24 hours. If a test lets a day pass and repeats a payment with the same key, the customer pays again, as can happen at Stripe.
+
+### Amounts and time limits of payment methods {#amounts-and-time-limits}
+
+**Likelihood of impact: low**
+
+Methods such as Klarna and Affirm have a smallest and a largest amount, and some can only be refunded for a while. Amounts in ISK and UGX have to be whole.
+
+### The available balance after a refund {#the-available-balance}
+
+**Likelihood of impact: low**
+
+A refund or dispute of settled money lowers `available` of the balance. It lowered `pending` before, so a payout could take money that was gone.
+
+### Card forms and the customer portal {#card-forms-and-the-portal}
+
+**Likelihood of impact: low**
+
+- A payment has to be like the [elements](/guide/card-forms#stripe-elements) that the page made for it, except for its amount.
+- A portal session closes after 5 minutes if nobody opens it, and an hour after it was last used. Make a new one after `timePasses`.
+
+### JSON sent to the local server {#json-sent-to-the-local-server}
+
+**Likelihood of impact: low**
+
+Paths below `/v1` take a form, and refuse JSON as Stripe does. This is only about requests that you write by hand. Paths below `/v2` still take JSON.
+
+### Everything else
+
+**Likelihood of impact: low**
+
+The rest concerns details that few tests read. The changelog lists [every answer that is different](/reference/changelog#v0-17-0), by area.
 
 ## Upgrading to 0.16 from 0.15 {#upgrade-0-16}
 
-### Updating the package
+### Updating to 0.16
 
 **Likelihood of impact: high**
 
@@ -95,7 +206,7 @@ The `splashscreen` of a configuration has to be a file that exists. Upload one f
 
 The `url` of a file begins with the name that your program used for the server, such as `http://localhost:12111`. It was always `http://127.0.0.1:12111`.
 
-### Everything else
+### Everything else in 0.16
 
 **Likelihood of impact: low**
 

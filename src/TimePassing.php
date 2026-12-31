@@ -107,11 +107,9 @@ final class TimePassing implements Deadlines
     /** @return array{int, Closure(): mixed}|null When an invoice that was sent should have been paid. */
     private function overdue(Subscription $subscription): ?array
     {
-        $invoice = $subscription->latestInvoice;
+        $due = $this->renewals->nextOverdue($subscription)?->dueDate;
 
-        return $invoice?->status === 'open' && $invoice->isSent() && $invoice->dueDate !== null && $subscription->status === 'active'
-            ? [$invoice->dueDate, fn () => $this->renewals->pass($subscription, (int) $invoice->dueDate)]
-            : null;
+        return $due === null ? null : [$due, fn () => $this->renewals->pass($subscription, $due)];
     }
 
     public function pass(Customer $customer, int $until): void

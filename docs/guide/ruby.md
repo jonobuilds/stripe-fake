@@ -91,6 +91,8 @@ module StripeFakeHelper
     @fake = StripeFake.start
     Stripe.api_key = @fake.key
     Stripe.api_base = @fake.url
+    Stripe.connect_base = @fake.url
+    Stripe.meter_events_base = @fake.url
     Stripe.uploads_base = @fake.url
   end
 
@@ -228,10 +230,10 @@ The gem has methods of its own for what most tests need. For all others, `call` 
 
 | Method | What it does |
 | --- | --- |
-| `next_confirmation` | `declines(code)`, `requires_action` or `succeeds_but_loses_response` |
+| `next_confirmation` | `declines(code)`, `requires_action` or `succeeds_but_loses_response(times)` |
 | `browser(payment_intent)` | `completes_authentication` or `fails_authentication` |
 | `subscription(id)` | `renews`, `fails_to_renew(code)`, `trial_ends`, `days_pass(days)` or `ends` |
-| `checkout(session)` | `completes`, `declines(code)` or `expires` |
+| `checkout(session)` | `completes(card)`, `declines(code)` or `expires` |
 | `time_passes("32 days")` | Lets time go by, with everything that is due in it. |
 | `captured(currency)`, `times_captured` | The money taken so far, and how many times. |
 | `refunded(currency)`, `times_refunded` | The same for refunds. |

@@ -71,6 +71,9 @@ final class Accounts implements Deadlines, Endpoints
 
     private readonly IdentityDocuments $documents;
 
+    /** @var array<string, true> The accounts that your platform cannot use any more, by ID. */
+    private array $lost = [];
+
     public function __construct(private readonly Library $library, private readonly Events $events, Files $files)
     {
         $this->documents = new IdentityDocuments($library, $files);
@@ -111,6 +114,7 @@ final class Accounts implements Deadlines, Endpoints
             throw new StripeFakeException("The connected account {$id} exists already.");
         }
         $account = $this->make(['type' => $type, 'country' => $country], $id);
+        unset($this->lost[$account->id]);
         $account->values['email'] = $email;
         foreach (['card_payments', 'transfers'] as $name) {
             $this->library->add($this->unrequested($account, $name))->values = ['requested' => true, 'requested_at' => Clock::now()] + $this->unrequested($account, $name)->values;
@@ -158,7 +162,29 @@ final class Accounts implements Deadlines, Endpoints
             return $this->library->record('capability', "{$id}/card_payments", $id)?->text('status') !== 'active';
         }
 
-        return $this->library->onAnyAccount('account', $id)?->is('charges_enabled') === false;
+        $account = $this->library->onAnyAccount('account', $id);
+
+        return $account !== null && (! $account->is('charges_enabled') || $this->getsOnlyTransfers($account));
+    }
+
+    /** Whether an account never asked for payments of its own. A standard one needs not ask. Checked in Stripe test mode on 2026-12-31. */
+    private function getsOnlyTransfers(Record $account): bool
+    {
+        return $account->text('type') !== 'standard' && array_filter($this->library->records('capability', $account->id),
+            fn (Record $capability): bool => str_ends_with((string) $capability->text('id'), '_payments') && $capability->text('status') === 'active') === [];
+    }
+
+    /**
+     * Why Stripe refuses a payment for an account that takes none.
+     *
+     * @param  bool  $isDirect  Whether the account asks for the payment itself, or your platform on behalf of it.
+     * @return array{type: string, message: string}
+     */
+    public function refusal(?string $id, bool $isDirect): array
+    {
+        $account = $id === null ? null : $this->library->onAnyAccount('account', $id);
+
+        return ! $isDirect && $account !== null && $this->getsTransfers($account->id) && $this->getsOnlyTransfers($account) ? StripeError::onlyTransfersError() : StripeError::chargesDisabledError();
     }
 
     /** Stripe has checked an account below /v2 that you only send payouts to. False for any other account. */
@@ -179,6 +205,9 @@ final class Accounts implements Deadlines, Endpoints
     /** An account that is closed, or only a customer, makes no requests. Checked in Stripe test mode on 2026-12-29. */
     public function ensureUsable(string $id): void
     {
+        if (isset($this->lost[$id])) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::noAccessTo($id);
+        }
         if ($this->library->onAnyAccount(CoreAccounts::KIND, $id) !== null) {
             $this->find($id);
         }
@@ -275,7 +304,7 @@ final class Accounts implements Deadlines, Endpoints
         $account = $this->find($id, $request);
         $this->around($account, function () use ($account, $given, $bank, $request, $version): void {
             $before = clone $account;
-            $this->change($account, $given, $bank, $request, $version);
+            $this->library->whole($account, fn () => $this->change($account, $given, $bank, $request, $version));
             $this->events->changed('account.updated', $before, $account);
         });
 
@@ -312,6 +341,8 @@ final class Accounts implements Deadlines, Endpoints
             }
         }
         $this->library->forget($account);
+        $this->lost[$account->id] = true;
+        $this->events->begin();
 
         return $this->events->record('account.application.deauthorized', self::application($account, $client));
     }
@@ -452,9 +483,14 @@ final class Accounts implements Deadlines, Endpoints
             foreach ($given['settings'] as $name => $settings) {
                 $all = $account->map('settings');
                 $old = is_array($all[$name] ?? null) ? $all[$name] : [];
-                $all[$name] = is_array($settings) ? array_replace_recursive($old, $settings) : $settings;
+                $new = is_array($settings) ? array_replace_recursive($old, $settings) : $settings;
+                if ($name === 'payouts' && is_array($settings) && is_array($settings['schedule'] ?? null)) {
+                    $new['schedule'] = PayoutSchedule::changed(Tree::map($old, 'schedule'), $settings['schedule'], AccountDefaults::delay((string) $account->text('country')));
+                }
+                $all[$name] = $new;
                 $account->values['settings'] = $all;
             }
+            $this->library->forgetSettings($account->id); // They follow the account again from here on.
         }
         $account->values = Input::merge($account->values, array_diff_key($given, ['capabilities' => 1, 'company' => 1, 'controller' => 1, 'country' => 1, 'individual' => 1, 'settings' => 1, 'type' => 1]));
         $this->describe($account, Tree::map($given, 'individual'), Tree::map($given, 'company'), $version->isBefore(ApiVersion::October2023));
@@ -740,7 +776,7 @@ final class Accounts implements Deadlines, Endpoints
         return $this->library->add(new Record('bank_account', Id::make('ba'), $account->id, [
             ...ExternalAccounts::testBank((string) $account->text('country'), (string) $account->text('default_currency')),
             'account' => $account->id,
-            'available_payout_methods' => ['standard'],
+            'available_payout_methods' => ExternalAccounts::methodsOf((string) $account->text('country')),
             'default_for_currency' => true,
             'metadata' => [],
         ] + ExternalAccounts::NEEDS_NOTHING));

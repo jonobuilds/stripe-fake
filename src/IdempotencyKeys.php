@@ -16,8 +16,11 @@ use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
  */
 final class IdempotencyKeys
 {
-    /** @var array<string, array{request: string, response: Response, isCertain: bool}> */
+    /** @var array<string, array{request: string, response: Response, isCertain: bool, at: int}> */
     private array $answers = [];
+
+    /** Stripe forgets a key when it is at least this many seconds old, and then does the work again. */
+    private const KEPT = 86400;
 
     /** @param  callable(): Response  $execute */
     public function answer(string $key, RecordedRequest $request, callable $execute): Response
@@ -30,6 +33,7 @@ final class IdempotencyKeys
         $slot = $request->account().' '.$key;
         $fingerprint = $this->fingerprint($request);
         $first = $this->answers[$slot] ?? null;
+        $first = $first === null || Clock::now() - $first['at'] >= self::KEPT ? null : $first;
 
         if ($first !== null && $first['isCertain']) {
             return $first['request'] === $fingerprint ? $first['response']->replayed() : throw StripeError::reusedIdempotencyKey();
@@ -50,7 +54,7 @@ final class IdempotencyKeys
             throw UnsupportedRequest::undocumentedReplay($request->method, $request->path, $key);
         }
 
-        $this->answers[$slot] = ['request' => $fingerprint, 'response' => $response, 'isCertain' => $isCertain];
+        $this->answers[$slot] = ['request' => $fingerprint, 'response' => $response, 'isCertain' => $isCertain, 'at' => $first['at'] ?? Clock::now()];
 
         return $response;
     }
@@ -78,7 +82,7 @@ final class IdempotencyKeys
             return $show($id) ?? $first['response'];
         }
         $response = $execute();
-        $this->answers[$slot] = ['request' => $fingerprint, 'response' => $response, 'isCertain' => true];
+        $this->answers[$slot] = ['request' => $fingerprint, 'response' => $response, 'isCertain' => true, 'at' => Clock::now()];
 
         return $response;
     }

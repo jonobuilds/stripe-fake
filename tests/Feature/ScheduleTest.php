@@ -206,12 +206,12 @@ it('bills the fee of a phase that begins within a period with the next period', 
     $once = stripe()->prices->create(['currency' => 'gbp', 'unit_amount' => 500, 'product_data' => ['name' => 'Setup']])->id;
     $schedule = scheduled([
         ['items' => [['price' => $price = monthly(1000)]], 'end_date' => time() + 7 * DAY],
-        ['items' => [['price' => $price]], 'end_date' => time() + 90 * DAY, 'add_invoice_items' => [['price' => $once]]],
+        ['items' => [['price' => $price]], 'end_date' => time() + 45 * DAY, 'add_invoice_items' => [['price' => $once]]],
     ]);
 
     $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
     expect(stripe()->invoiceItems->all(['customer' => $schedule->customer, 'pending' => true])->data[0]->amount)->toBe(500);
-    $this->fake->subscription($schedule->subscription)->renews();
+    $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
 
     expect(stripe()->invoices->retrieve(under($schedule)->latest_invoice)->total)->toBe(1500);
 });
@@ -537,3 +537,25 @@ it('dates the events of a phase with its start', function () {
 
     expect(json_decode($this->fake->lastEvent('customer.subscription.updated')->payload, true)['created'])->toBeGreaterThanOrEqual($schedule->phases[1]->start_date);
 });
+
+it('gives the items of a phase their discounts, tax rates and metadata', function () {
+    $coupon = stripe()->coupons->create(['percent_off' => 25, 'duration' => 'forever'])->id;
+    $rate = stripe()->taxRates->create(['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => false])->id;
+    $price = monthly(1000);
+    $schedule = scheduled([
+        phase($price),
+        phase($price, ['items' => [['price' => $price, 'discounts' => [['coupon' => $coupon]], 'tax_rates' => [$rate], 'metadata' => ['tier' => 'two']]]]),
+        phase($price),
+    ]);
+    $bills = [];
+    foreach ([0, 1, 2] as $phase) {
+        if ($phase > 0) {
+            $this->fake->subscriptionSchedule($schedule->id)->phaseEnds();
+        }
+        $item = under($schedule)->items->data[0];
+        $bills[] = [under($schedule)->latest_invoice, count($item->discounts), count($item->tax_rates), $item->metadata->toArray()];
+    }
+    $totals = array_map(fn (array $bill): array => [stripe()->invoices->retrieve($bill[0])->total, ...array_slice($bill, 1)], $bills);
+
+    expect($totals)->toBe([[1000, 0, 0, []], [900, 1, 1, ['tier' => 'two']], [1000, 0, 0, ['tier' => 'two']]]); // The metadata stays.
+})->skip(fn () => Version::isBefore('2023-10-16'), 'Items take no discounts there.');

@@ -46,7 +46,7 @@ final readonly class OAuth implements Endpoints
     public function answer(string $url, bool $agrees, ?string $account = null, string $country = 'US', ?string $returnUrl = null, ?string $code = null): string
     {
         $path = parse_url($url, PHP_URL_PATH) ?: '';
-        parse_str((string) parse_url($url, PHP_URL_QUERY), $asked);
+        $asked = Form::in($url);
         $text = fn (string $name): string => is_string($asked[$name] ?? null) ? $asked[$name] : '';
         if (preg_match('#/oauth/(v2/)?authorize$#', $path) !== 1) {
             throw new StripeFakeException("'{$url}' is no link that connects an account. It is like https://connect.stripe.com/oauth/authorize?response_type=code&client_id=ca_...");

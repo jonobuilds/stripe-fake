@@ -73,7 +73,7 @@ if (($argv[1] ?? '') === 'copy-catalogue') {
     exit(0);
 }
 
-$port = 12111;
+$port = null;
 $host = '127.0.0.1';
 $url = null;
 $asksHealth = false;
@@ -132,8 +132,17 @@ foreach (array_slice($argv, 1) as $argument) {
 // Where this computer finds a server that listens everywhere.
 $near = in_array($host, ['0.0.0.0', '[::]'], true) ? '127.0.0.1' : $host;
 if ($asksHealth) {
+    if ($port === null && is_readable('/proc/1/cmdline')) {
+        // In a container, the check does not know which options the server was started with, but its first program does.
+        $first = explode("\0", (string) file_get_contents('/proc/1/cmdline'));
+        foreach (preg_grep('/stripe-fake/', $first) === [] ? [] : $first as $argument) {
+            $port = preg_match('/^--port=(\d+)$/', $argument, $match) === 1 ? (int) $match[1] : $port;
+        }
+    }
+    $port ??= 12111;
     exit(@file_get_contents("http://{$near}:{$port}/_fake/health", context: stream_context_create(['http' => ['timeout' => 5]])) === false ? 1 : 0);
 }
+$port ??= 12111;
 
 // Only this computer can reach it, unless --host says otherwise.
 $listener = @stream_socket_server("tcp://{$host}:{$port}", $code, $why, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, stream_context_create(['socket' => ['backlog' => 511, 'tcp_nodelay' => true]]));

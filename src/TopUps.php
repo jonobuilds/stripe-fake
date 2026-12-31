@@ -57,6 +57,7 @@ final readonly class TopUps implements Deadlines, Endpoints
         $method ??= $this->vault->find('pm_usBankAccount_success', $request->account(), Parameters::ofPage($request)); // The bank account in the Dashboard.
         $topUp = $this->library->add(new Record('topup', Id::make('tu'), $request->account(), [
             ...$given,
+            'currency' => strtolower((string) (is_string($given['currency'] ?? null) ? $given['currency'] : '')),
             'expected_availability_date' => (intdiv(Clock::now(), 86400) + 5) * 86400,
             'initiated_by' => 'user',
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),

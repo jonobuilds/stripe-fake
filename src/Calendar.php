@@ -22,7 +22,7 @@ final class Calendar
 
     private bool $isBusy = false;
 
-    /** @var list<Deadlines> */
+    /** @var list<array{Deadlines, AccountSettings}> */
     private array $all = [];
 
     /** @var list<Closure(int, int): void> What has to look before the time goes on, from one moment to another. */
@@ -36,10 +36,15 @@ final class Calendar
         $this->before[] = $look;
     }
 
-    /** @param  list<Deadlines>  $more  Several accounts share the time of a test. */
-    public function watch(array $more): void
+    /**
+     * @param  list<Deadlines>  $more  Several accounts share the time of a test.
+     * @param  AccountSettings  $settings  Those of the account that it happens to.
+     */
+    public function watch(array $more, AccountSettings $settings): void
     {
-        array_push($this->all, ...$more);
+        foreach ($more as $one) {
+            $this->all[] = [$one, $settings];
+        }
     }
 
     /** @param  string  $time  Such as '31 days'. */
@@ -121,12 +126,16 @@ final class Calendar
     private function next(): ?array
     {
         $first = null;
-        foreach ($this->all as $some) {
+        foreach ($this->all as [$some, $settings]) {
             foreach ($some->deadlines() as $one) {
-                $first = $first === null || $one[0] < $first[0] ? $one : $first;
+                $first = $first === null || $one[0] < $first[0] ? [...$one, $settings] : $first;
             }
         }
+        if ($first === null) {
+            return null;
+        }
+        [$time, $happens, $of] = $first;
 
-        return $first;
+        return [$time, fn (): mixed => $of->during($happens(...))];
     }
 }

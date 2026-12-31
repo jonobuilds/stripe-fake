@@ -603,6 +603,21 @@ final class Events
         return $this->version ?? throw new StripeFakeException('Nothing can happen in Stripe before the first request of a test.');
     }
 
+    /**
+     * A mistyped type would never come, and the test would pass without it.
+     *
+     * @param  list<string>  $types
+     */
+    public function ensureAreTypes(array $types): void
+    {
+        /** @var array{snapshot: list<string>, thin: list<string>} $all */
+        $all = require __DIR__.'/event-types.php';
+        $unknown = array_diff($types, ['*'], $all['snapshot'], array_map(fn (WebhookEvent $event): string => $event->type, $this->sent));
+        if ($unknown !== []) {
+            throw new StripeFakeException('Stripe has no webhook '.implode(', ', $unknown).'. See https://docs.stripe.com/api/events/types');
+        }
+    }
+
     /** @return array<array-key, mixed> The values that changed, as they were. */
     private function previous(Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $before, Customer|Refund|PaymentMethod|Product|Price|Subscription|Invoice|Charge|Discount|Record $after): array
     {
@@ -618,7 +633,9 @@ final class Events
     }
 
     /**
-     * Inside an object only the entries that changed are listed. One that is new was null before.
+     * Inside an object only the entries that changed are listed. One that is new was null before. A list that changed is there as a whole.
+     *
+     * @link https://docs.stripe.com/api/events/object#event_object-data-previous_attributes
      *
      * @param  array<array-key, mixed>  $before
      * @param  array<array-key, mixed>  $after
@@ -631,7 +648,7 @@ final class Events
             $old = $before[$name] ?? null;
             $new = $after[$name] ?? null;
             if ($old !== $new) {
-                $changed[$name] = is_array($old) && is_array($new) ? $this->difference($old, $new) : $old;
+                $changed[$name] = is_array($old) && is_array($new) && ! (array_is_list($old) && array_is_list($new)) ? $this->difference($old, $new) : $old;
             }
         }
 

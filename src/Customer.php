@@ -121,7 +121,7 @@ final class Customer
     /**
      * @link https://docs.stripe.com/billing/customer/balance
      *
-     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice'  $type
+     * @param  'adjustment'|'applied_to_invoice'|'credit_note'|'initial'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice'  $type
      */
     public function addToBalance(int $amount, string $currency, string $type, ?Invoice $invoice = null): CustomerBalanceTransaction
     {

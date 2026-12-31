@@ -92,7 +92,10 @@ final readonly class Prices implements Endpoints
         $nickname = $params->string('nickname') ?? $price->nickname;
         $metadata = $params->metadata();
         $lookupKey = $params->string('lookup_key') ?? $price->lookupKey;
-        $this->release($this->holder($lookupKey, $price, $params));
+        $holder = $this->holder($lookupKey, $price, $params);
+        $this->catalogue->readOptions(clone $price, $params); // What is refused changes nothing.
+        $all = Metadata::merge($price->metadata, $metadata);
+        $this->release($holder);
 
         $before = clone $price;
         $this->catalogue->readOptions($price, $params);
@@ -100,7 +103,7 @@ final readonly class Prices implements Endpoints
         $price->taxBehaviour = $taxBehaviour;
         $price->nickname = $nickname === '' ? null : $nickname;
         $price->lookupKey = $lookupKey === '' ? null : $lookupKey;
-        $price->metadata = Metadata::merge($price->metadata, $metadata);
+        $price->metadata = $all;
         $this->events->changed('price.updated', $before, $price);
 
         return new Response(200, $price->toArray($version));

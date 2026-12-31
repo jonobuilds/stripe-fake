@@ -32,7 +32,11 @@ pub fn url() -> String {
 }
 
 fn start() -> Result<Running, String> {
-    if let Ok(url) = env::var("STRIPE_FAKE_URL") {
+    // An empty one is as good as none, which is how some CI systems write it.
+    if let Some(url) = env::var("STRIPE_FAKE_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+    {
         return Ok(Running {
             url: url.trim_end_matches('/').to_owned(),
             _server: None,

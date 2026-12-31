@@ -58,6 +58,9 @@ final class CurrencyOptions
             if (! isset($option[$needs])) {
                 throw StripeError::missingParameter("{$param}[{$currency}][{$needs}]");
             }
+            if (is_int($option[$needs]) && $option[$needs] < 0) {
+                throw StripeError::refusedValue('Invalid non-negative integer', "{$param}[{$currency}][{$needs}]");
+            }
             $known[$currency] = $option + ($needs === 'amount' ? ['tax_behavior' => 'unspecified'] : []);
         }
         ksort($known);

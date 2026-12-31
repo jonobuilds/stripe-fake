@@ -111,6 +111,48 @@ final class Discounts
     }
 
     /**
+     * What a phase of a schedule changed about single items. The event names the item, but not its subscription. When the phase also adds an
+     * amount with a discount, the classic billing mode shows the item's as a change of that one, and the flexible one says nothing about it.
+     * Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  list<Discount>  $before
+     * @param  list<Discount>  $after
+     * @param  list<Discount>  $ofFees  The discounts of the amounts that the phase adds.
+     */
+    public function replaceInPhase(array $before, array $after, array $ofFees, bool $isClassic, int $now): void
+    {
+        $this->replace([], $ofFees, $now);
+        $last = $ofFees === [] ? null : $ofFees[count($ofFees) - 1];
+        foreach ($after as $discount) {
+            if ($discount->hasBegun) {
+                continue;
+            }
+            $discount->hasBegun = true;
+            $this->all[$discount->id] = $discount;
+            $this->redeem($discount);
+            $shown = self::ofItemAlone($discount);
+            if ($last === null) {
+                $this->events->record('customer.discount.created', $shown);
+            } elseif ($isClassic) {
+                $this->events->changed('customer.discount.updated', $last, $shown);
+            }
+        }
+        foreach ($before as $discount) {
+            if (! in_array($discount, $after, true)) {
+                $this->end(self::ofItemAlone($discount), $now);
+            }
+        }
+    }
+
+    private static function ofItemAlone(Discount $discount): Discount
+    {
+        $shown = clone $discount;
+        $shown->subscription = null;
+
+        return $shown;
+    }
+
+    /**
      * Counts a discount that somebody now has.
      *
      * @param  Discount|null  $instead  The one that it replaces.
@@ -313,24 +355,26 @@ final class Discounts
         if ($code->text('customer') !== null && $code->text('customer') !== $purchase->customer) {
             throw $refuse('is for another customer');
         }
+        if ($purchase->isOfInvoice && is_int($limits['minimum_amount'] ?? null)) { // Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::rule('This promotion code cannot be redeemed on an invoice item because it uses the `minimum_amount` restriction and the amount may change. See https://docs.stripe.com/billing/subscriptions/coupons#restrictions.');
+        }
         $least = $code->map('restrictions.currency_options')[$purchase->currency ?? ''] ?? null;
         if (is_int($limits['minimum_amount'] ?? null) && $purchase->amount !== null && (! is_array($least) || $purchase->amount < $least['minimum_amount'])) {
             throw $refuse('needs a larger amount');
         }
         if (($limits['first_time_transaction'] ?? false) === true && $this->hasPaid($purchase)) {
-            throw $refuse('is for the first payment of a customer');
+            throw StripeError::rule('This promotion code cannot be redeemed because the associated customer has prior transactions.', 'promotion_code');
         }
     }
 
     /**
-     * "First-time" means neither a payment nor an invoice that is not void. In Checkout even a draft and that of a trial
-     * count, checked in Stripe test mode on 2026-12-29.
+     * "First-time" means neither a payment nor an invoice that is not void, also a draft and that of a trial. Checked in Stripe test mode on 2026-12-29 and 2026-12-31.
      *
      * @link https://docs.stripe.com/billing/subscriptions/coupons#restrictions
      */
     private function hasPaid(Purchase $purchase): bool
     {
-        foreach ($purchase->isInCheckout ? $this->library->all('invoice', $purchase->account) : [] as $invoice) {
+        foreach ($this->library->all('invoice', $purchase->account) as $invoice) {
             if ($invoice instanceof Invoice && $invoice->customer->id === $purchase->customer && $invoice->status !== 'void') {
                 return true;
             }

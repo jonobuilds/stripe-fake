@@ -160,9 +160,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         StatementDescriptor::ensureNoCard($params, $payment->types);
         $payment->types->ensureFor($params, $currency, $payment->captureMethod, $payment->customer);
         $payment->types->ensureSaves($payment->setupFutureUsage);
-        if ($payment->types->namedBy !== null && count($payment->types->types) === 1) {
-            RedirectMethods::ensureAmount($payment->types->types[0], $amount);
-        }
+        $payment->types = $payment->types->forAmount($amount, $currency);
 
         $confirm = $params->boolean('confirm');
         if ($confirm) {
@@ -280,9 +278,9 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         try {
             SharedPaymentTokens::ensureSame($shared, $payment, $params, $this->vault->card($payment->paymentMethod));
-            if ($shared !== null) {
-                $this->sharedTokens->ensureUsable($shared, $payment, $params);
-                $payment->sharedToken = $shared;
+            if ($shared !== null || $payment->sharedToken !== null) { // The amount can be another one than when it was tried before.
+                $this->sharedTokens->ensureUsable($shared ?? $payment->sharedToken, $payment, $params);
+                $payment->sharedToken = $shared ?? $payment->sharedToken;
             }
             $this->usePaymentMethod($payment, $params, $version, $isBySource);
             $types = $this->cardOptions($payment, $types, $params);
@@ -372,6 +370,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $types->ensureFor($params, $currency, $captureMethod, $customer);
         $types->ensureSaves($usage);
+        $types = $payment->invoice === null ? $types->forAmount($amount, $currency) : $types;
         $previousCustomer = $payment->customer;
         $payment->customer = $customer;
 
@@ -391,6 +390,10 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->setupFutureUsage = $usage;
         if ($isWaiting && $payment->status !== 'requires_payment_method' && ($startsAgain || $payment->status === 'requires_confirmation')) {
             $payment->stopWaiting();
+            if ($payment->amountFunded > 0) { // What came by bank transfer goes back to the customer's balance. Checked in Stripe test mode on 2026-12-31.
+                $this->cash->apply($payment, -$payment->amountFunded);
+                $payment->amountFunded = 0;
+            }
         }
         $method = $this->methodOf($payment);
         $payment->types = $method === null ? $types : $types->including($method->type());
@@ -1071,10 +1074,10 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw StripeError::detachedBeforePayment($payment, $version);
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError(), $card);
+            $payment->fail($this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null), $card);
             $this->announce($payment);
 
-            throw StripeError::chargesDisabled($payment, $version);
+            throw StripeError::chargesDisabled($payment, $version, $this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null));
         }
         if ($card->isBlocked) {
             throw StripeError::unusableBankAccount()->about($payment, $version);
@@ -1377,7 +1380,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->lastAttempted = $payment;
         // A subscription is incomplete then, and its invoice open. Checked in Stripe test mode on 2026-12-29.
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
-            $payment->fail(StripeError::chargesDisabledError(), $card);
+            $payment->fail($this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null), $card);
 
             return;
         }
@@ -1475,7 +1478,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         if ($this->connect->accounts->takesNoPayments($payment->account ?? $payment->terms->onBehalfOf)) {
             $this->lastAttempted = $payment;
-            $payment->fail(StripeError::chargesDisabledError(), $account);
+            $payment->fail($this->connect->accounts->refusal($payment->account ?? $payment->terms->onBehalfOf, $payment->account !== null), $account);
             $this->events->payment($payment);
 
             return;
@@ -1966,7 +1969,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $method = $this->vault->card($params->string('payment_method') ?? $payment->paymentMethod);
         if ($type !== null && RedirectMethods::isKnown($type) && $type !== RedirectMethods::LINK && $payment->sharedToken === null && $method?->isApprovedAhead !== true) {
             $isSaved = $method?->setUpFor !== null && $method->customer !== null;
-            RedirectMethods::ensureAmount($type, $payment->amount);
+            RedirectMethods::ensureAmount($type, $payment->amount, $payment->currency);
             RedirectMethods::ensureOptions($type, $types->wantedFor($type), $isSaved || $isOffSession);
             if (! $isOffSession && ! $isSaved && RedirectMethods::needsReturnUrl($type)) {
                 if (($payment->automaticPaymentMethods['allow_redirects'] ?? null) === 'never') {

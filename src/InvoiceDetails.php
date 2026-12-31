@@ -261,7 +261,7 @@ final readonly class InvoiceDetails
             return;
         }
         $rate = $this->rates->ofInvoice($given, $account, $invoice->currency);
-        $amount = ShippingRates::amount($rate, $invoice->currency);
+        $amount = ShippingRates::amount($rate, $invoice->currency) ?? 0;
         $invoice->shippingRate = $rate;
         $invoice->shippingCost = ['amount_subtotal' => $amount, 'amount_tax' => 0, 'amount_total' => $amount, 'shipping_rate' => $rate->id];
     }

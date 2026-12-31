@@ -221,6 +221,18 @@ it('goes to the end of a trial and of a subscription, and ends one at once', fun
     expect(fromStripe($server, "/v1/subscriptions/{$trial->id}")->status)->toBe('canceled');
 });
 
+it('goes to the day on which a subscription ends, before its next renewal', function () {
+    $server = new Server;
+    $subscription = subscriber($server);
+    $page = "/customers/{$subscription->customer}";
+    $day = time() + 5 * 86400;
+    stripeApi($server, 'POST', "/v1/subscriptions/{$subscription->id}", ['cancel_at' => $day]);
+
+    expect(browse($server, panelPath($page))->body)->toContain('Comes next, '.gmdate('j M', $day))->toContain('The subscription ends: ')->not->toContain('It is paid');
+    press($server, ['do' => 'renew', 'id' => $subscription->id, 'how' => 'as-is'], $page);
+    expect(fromStripe($server, "/v1/subscriptions/{$subscription->id}"))->status->toBe('canceled')->ended_at->toBe($day);
+});
+
 it('leaves the time of a test clock to the application', function () {
     $server = new Server;
     $clock = stripeApi($server, 'POST', '/v1/test_helpers/test_clocks', ['frozen_time' => time()]);

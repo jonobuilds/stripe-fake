@@ -81,8 +81,8 @@ final readonly class ValueLists implements Endpoints
     /** @param  array<string, mixed>  $list */
     private function holds(array $list, mixed $value): bool
     {
-        foreach ($this->library->all('radar.value_list_item', null) as $item) {
-            if ($item instanceof Record && $item->text('value_list') === $list['id'] && $item->text('value') === $value) {
+        foreach ($this->library->everywhere(DefaultLists::ITEM) as $item) {
+            if ($item->text('value_list') === $list['id'] && $item->text('value') === $value) {
                 return true;
             }
         }

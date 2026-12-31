@@ -27,7 +27,7 @@ final class CustomerBalanceTransaction
     /** @var array<array-key, mixed> */
     public array $metadata = [];
 
-    /** @param  'adjustment'|'applied_to_invoice'|'credit_note'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice'  $type */
+    /** @param  'adjustment'|'applied_to_invoice'|'credit_note'|'initial'|'invoice_overpaid'|'invoice_too_small'|'unapplied_from_invoice'  $type */
     public function __construct(
         public readonly string $customer,
         public readonly string $type,

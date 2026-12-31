@@ -559,3 +559,13 @@ it('makes a design for the cards that name none', function () {
     expect($first->shipping->carrier)->toBe('fedex')
         ->and($first->personalization_design)->toStartWith('ipcd_')->toBe($made()->personalization_design);
 })->skip(Version::isBefore('2023-10-16'));
+
+it('answers a larger amount later through the API', function (string $answer, int $amount) {
+    $id = spend(issued(), 1000)->id;
+    $this->fake->asksAboutPurchases(true);
+    helper("authorizations/{$id}/increment", ['increment_amount' => 300]);
+    $after = stripe()->issuing->authorizations->{$answer}($id);
+
+    expect([$after->status, $after->approved, $after->amount])->toBe(['pending', true, $amount])
+        ->and(array_count_values(issuingEvents($this->fake))['issuing_authorization.created'])->toBe(1);
+})->with([['approve', 1300], ['decline', 1000]]);

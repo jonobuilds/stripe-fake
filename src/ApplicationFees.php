@@ -63,8 +63,8 @@ final readonly class ApplicationFees implements Endpoints
         ];
         $this->library->add($fee);
         $theirs = $this->currencyOf($fee);
-        $this->balance->add((string) $fee->text('balance_transaction'), 'application_fee', $fee->id, Settlement::exchange($amount, $currency, $theirs), $theirs, null, null, $isAvailable, reported: 'platform_earning')
-            ->values['exchange_rate'] = Settlement::between($currency, $theirs);
+        $this->balance->add((string) $fee->text('balance_transaction'), 'application_fee', $fee->id, $this->balance->settlement->exchange($amount, $currency, $theirs), $theirs, null, null, $isAvailable, reported: 'platform_earning')
+            ->values['exchange_rate'] = $this->balance->settlement->between($currency, $theirs);
         $this->events->following(fn () => $this->events->record('application_fee.created', $fee, new stdClass));
 
         return $fee;
@@ -77,7 +77,7 @@ final readonly class ApplicationFees implements Endpoints
      */
     private function currencyOf(Record $fee): string
     {
-        $isPassedOn = Settlement::isOn() && $fee->text('originating_transaction') !== null;
+        $isPassedOn = $this->balance->settlement->isOn() && $fee->text('originating_transaction') !== null;
 
         return ($isPassedOn ? $this->library->onAnyAccount('account', (string) $fee->text('account'))?->text('default_currency') : null) ?? (string) $fee->text('currency');
     }
@@ -162,7 +162,7 @@ final readonly class ApplicationFees implements Endpoints
             // Checked in Stripe test mode on 2026-12-29, on both accounts.
             $charge = (string) $fee->text('charge');
             $theirs = $this->currencyOf($fee);
-            $part = Settlement::exchange($amount, $currency, $theirs);
+            $part = $this->balance->settlement->exchange($amount, $currency, $theirs);
             $this->balance->add((string) $refund->text('balance_transaction'), 'application_fee_refund', $fee->id, -$part, $theirs, 'REFUND FOR APPLICATION FEE', null, true, reported: 'platform_earning_refund');
             $this->balance->add(Id::make('txn'), 'adjustment', $charge, $part, $theirs, "Application fee refund for {$charge}", $fee->text('account'), true, reported: 'fee');
         }

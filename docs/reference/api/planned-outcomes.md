@@ -81,8 +81,10 @@ $stripe->nextConfirmation()->succeedsButLosesResponse();
 ```
 
 ```php [Signature]
-public function succeedsButLosesResponse(): void
+public function succeedsButLosesResponse(int $times = 1): void
 ```
+
+`$times` <Badge type="info" text="Since 0.17.0" /> is how many answers get lost, for an application that [tries again by itself](/guide/connection-problems#automatic-retries).
 
 ## Saving a card
 
@@ -135,8 +137,10 @@ $stripe->nextSetup()->succeedsButLosesResponse();
 ```
 
 ```php [Signature]
-public function succeedsButLosesResponse(): void
+public function succeedsButLosesResponse(int $times = 1): void
 ```
+
+`$times` <Badge type="info" text="Since 0.17.0" /> is how many answers get lost, for an application that [tries again by itself](/guide/connection-problems#automatic-retries).
 
 ## Captures
 
@@ -175,8 +179,10 @@ $stripe->nextCapture()->succeedsButLosesResponse();
 ```
 
 ```php [Signature]
-public function succeedsButLosesResponse(): void
+public function succeedsButLosesResponse(int $times = 1): void
 ```
+
+`$times` <Badge type="info" text="Since 0.17.0" /> is how many answers get lost, for an application that [tries again by itself](/guide/connection-problems#automatic-retries).
 
 ## Refunds
 
@@ -233,8 +239,10 @@ $stripe->nextRefund()->succeedsButLosesResponse();
 ```
 
 ```php [Signature]
-public function succeedsButLosesResponse(): void
+public function succeedsButLosesResponse(int $times = 1): void
 ```
+
+`$times` <Badge type="info" text="Since 0.17.0" /> is how many answers get lost, for an application that [tries again by itself](/guide/connection-problems#automatic-retries).
 
 ## Any request
 

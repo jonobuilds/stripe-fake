@@ -66,6 +66,10 @@ it('searches', function (string $query, array $found) {
     'not' => ["-metadata['plan']:'gold'", ['Kit Jones']],
     'either' => ["name:'smith' OR name:'jones'", ['Sam Smith', 'Kit Jones']],
     'both' => ["name:'smith' AND email:'kit@home.test'", []],
+    'part of two characters' => ["name~'sm'", []],
+    'without a word between them' => ["name:'smith' email:'sam@shop.test'", ['Sam Smith']],
+    'without metadata' => ["metadata['size']:NULL", ['Sam Smith', 'Kit Jones']],
+    'a number without quotes' => ["metadata['plan']:5", []],
     'by date' => ['created>1000000000', ['Sam Smith', 'Kit Jones']],
 ]);
 
@@ -74,7 +78,8 @@ it('refuses a search that Stripe refuses', function (string $query) {
 })->with([
     'unknown field' => ["shoe:'x'"],
     'and mixed with or' => ["name:'a' AND name:'b' OR name:'c'"],
-    'part of two characters' => ["name~'sm'"],
+    'an open end' => ["name:'a' AND "],
+    'a word without quotes' => ['name:sam'],
     'no value' => ['name'],
 ]);
 

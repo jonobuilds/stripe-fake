@@ -178,12 +178,15 @@ final readonly class Settings implements Endpoints
 
     private function balance(?string $account): Record
     {
+        $own = $account === null ? [] : Tree::map($this->library->onAnyAccount('account', $account)->values ?? [], 'settings.payouts');
+        $schedule = Tree::map($own, 'schedule');
+
         return $this->library->record('balance_settings', 'balance_settings', $account) ?? $this->library->add(new Record('balance_settings', 'balance_settings', $account, ['payments' => [
             'debit_negative_balances' => true,
-            'default_settlement_currency' => Settlement::currency(),
-            'payouts' => ['automatic_transfer_rules_by_currency' => null, 'minimum_balance_by_currency' => null, 'schedule' => ['interval' => 'daily'], 'statement_descriptor' => null, 'status' => 'enabled'],
+            'default_settlement_currency' => AccountSettings::current()->settlement->currency(),
+            'payouts' => ['automatic_transfer_rules_by_currency' => null, 'minimum_balance_by_currency' => null, 'schedule' => $schedule === [] ? ['interval' => 'daily'] : PayoutSchedule::ofBalance($schedule), 'statement_descriptor' => $own['statement_descriptor'] ?? null, 'status' => 'enabled'],
             'settlement_currencies' => ['cad' => 'disabled', 'eur' => 'disabled', 'gbp' => 'disabled', 'usd' => 'enabled'],
-            'settlement_timing' => ['delay_days' => self::DELAY, 'start_of_day' => self::startOfDay(null)],
+            'settlement_timing' => ['delay_days' => $schedule['delay_days'] ?? self::DELAY, 'start_of_day' => self::startOfDay(null)],
         ]]));
     }
 
@@ -221,9 +224,28 @@ final readonly class Settings implements Endpoints
             }
         }
         $settings->values['payments'] = $changed;
+        $this->tellAccount($request->account(), $changed);
         $this->events->changed('balance_settings.updated', $before, $settings);
 
         return new Response(200, $settings->toArray($version));
+    }
+
+    /**
+     * The settings of the account show the same schedule. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<array-key, mixed>  $payments
+     */
+    private function tellAccount(?string $id, array $payments): void
+    {
+        $account = $id === null ? null : $this->library->onAnyAccount('account', $id);
+        if ($account === null) {
+            return;
+        }
+        $payouts = Tree::map($account->values, 'settings.payouts');
+        $delay = Tree::map($payments, 'settlement_timing')['delay_days'] ?? self::DELAY;
+        $payouts['schedule'] = PayoutSchedule::changed([], ['delay_days' => $delay] + Tree::map($payments, 'payouts.schedule'), self::DELAY);
+        $payouts['statement_descriptor'] = Tree::map($payments, 'payouts')['statement_descriptor'] ?? null;
+        $account->values = Library::named(Tree::set($account->values, 'settings.payouts', $payouts));
     }
 
     /**

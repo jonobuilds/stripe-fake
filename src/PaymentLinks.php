@@ -80,11 +80,14 @@ final readonly class PaymentLinks implements Endpoints
             }
         }
         $invoicing = $link->map('invoice_creation');
+        $offered = array_values(array_filter($link->map('optional_items'), is_array(...)));
         $given = [
             'mode' => $link->is('_isPlan') ? 'subscription' : 'payment',
             'line_items' => $lines,
             'currency' => $link->text('currency'),
             'metadata' => $link->map('metadata'),
+            ...($offered === [] ? [] : ['optional_items' => $offered]),
+            ...($link->map('payment_method_types') === [] ? [] : [$version->isBefore(ApiVersion::September2026) ? 'payment_method_types' : 'allowed_payment_method_types' => $link->map('payment_method_types')]),
             ...(($link->map('automatic_tax')['enabled'] ?? false) === true ? ['automatic_tax' => ['enabled' => true]] : []),
             // Compared with Stripe's page on 2026-12-30.
             'success_url' => self::nextOf($link),
@@ -197,6 +200,7 @@ final readonly class PaymentLinks implements Endpoints
             'invoice_creation' => self::invoiceCreation($given['invoice_creation'] ?? null),
             'line_items' => $basket->list($this->library, self::PATH."/{$id}/line_items"),
             'metadata' => $given['metadata'] ?? [],
+            ...(is_array($given['optional_items'] ?? null) ? ['optional_items' => array_map(self::offer(...), array_values($given['optional_items']))] : []),
             'payment_intent_data' => self::paymentData($given),
             ...(isset($given['name_collection']) ? ['name_collection' => PageSettings::names($given['name_collection'])] : []),
             'payment_method_collection' => $given['payment_method_collection'] ?? ($basket->isRecurring() ? 'always' : 'if_required'),
@@ -209,6 +213,12 @@ final readonly class PaymentLinks implements Endpoints
             'url' => 'https://buy.stripe.com/test_'.bin2hex(random_bytes(9)),
             '_isPlan' => $basket->isRecurring(),
         ];
+    }
+
+    /** What a customer can add to the order. Checked in Stripe test mode on 2026-12-31. */
+    private static function offer(mixed $item): mixed
+    {
+        return is_array($item) && is_array($item['adjustable_quantity'] ?? null) ? ['adjustable_quantity' => Basket::adjustment($item['adjustable_quantity'])] + $item : $item;
     }
 
     /**
@@ -316,7 +326,7 @@ final readonly class PaymentLinks implements Endpoints
      */
     private static function shippingOptions(array $rates, string $currency): array
     {
-        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency), 'shipping_rate' => $rate->id], $rates);
+        return array_map(fn (Record $rate): array => ['shipping_amount' => ShippingRates::amount($rate, $currency) ?? 0, 'shipping_rate' => $rate->id], $rates);
     }
 
     /** @return list<array{shipping_amount: int, shipping_rate: string}> */
