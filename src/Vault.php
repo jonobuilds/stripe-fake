@@ -6,6 +6,7 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
+use LogicException;
 
 /**
  * The customers and cards that exist, and who may use which card.
@@ -98,10 +99,52 @@ final class Vault
         return array_values(array_unique(array_map(fn (PaymentMethod $card): ?string => $card->account, array_values($this->cards)), SORT_REGULAR));
     }
 
-    public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null): PaymentMethod
+    /**
+     * A card or a bank account in the way from before payment methods.
+     *
+     * @param  string  $kind  Source::CARD or Source::BANK_ACCOUNT.
+     */
+    public function makeSource(string $testCard, ?string $account, string $kind, string $status): PaymentMethod
+    {
+        $method = $this->makeCard($testCard, $account, prefix: Source::prefix($kind));
+        $method->source = new Source($method, $status);
+        if ($method->source->isBankAccount()) {
+            $method->billingDetails = new BillingDetails(['name' => 'Jenny Rosen'], ['country' => 'US']); // Checked in Stripe test mode on 2026-12-30.
+        }
+
+        return $method;
+    }
+
+    /** @return array<string, PaymentMethod> The sources of a customer by ID: their default first, and then the newest first. */
+    public function sources(Customer $customer): array
+    {
+        $all = array_reverse(array_filter($this->cards, fn (PaymentMethod $method): bool => $method->source !== null && $method->customer === $customer->id));
+
+        return isset($all[$customer->defaultSource ?? '']) ? [$customer->defaultSource => $all[$customer->defaultSource]] + $all : $all;
+    }
+
+    public function source(string $id, ?Customer $customer): ?PaymentMethod
+    {
+        return $customer === null ? null : $this->sources($customer)[$id] ?? null;
+    }
+
+    /** @return array<string, Source> By ID, oldest first. */
+    public function allSources(?string $account): array
+    {
+        return array_filter(array_map(fn (PaymentMethod $method): ?Source => $method->source, $this->cards($account)));
+    }
+
+    public function addSource(PaymentMethod $method, Customer $customer): void
+    {
+        $method->customer = $customer->id;
+        $method->isChecked = $method->isUsed = true;
+        $customer->defaultSource ??= $method->id;
+    }
+
+    public function makeCard(string $testCard, ?string $account, ?PresentedCard $presented = null, string $prefix = 'pm'): PaymentMethod
     {
         $testCard = TestCards::named($testCard);
-        $card = new PaymentMethod($testCard, $account, presented: $presented);
+        $card = new PaymentMethod($testCard, $account, presented: $presented, prefix: $prefix);
         if ($presented === null && TestCards::isKnown($testCard)) {
             $card->billingDetails = BillingDetails::ofTestCard($testCard);
         }
@@ -309,6 +352,10 @@ final class Vault
         }
         $card = $this->card($id);
 
+        if ($card?->source !== null && $card->account === $account && $card->isUnverified()) {
+            throw StripeError::unverifiedBankAccount();
+        }
+
         return $card?->account === $account && $card !== null ? $card : throw StripeError::noSuchPaymentMethod($id, $isInPath);
     }
 
@@ -371,6 +418,9 @@ final class Vault
         if (RedirectMethods::isKnown($card->type()) && $card->setUpFor === null && ! RedirectMethods::isAttachedDirectly($card->type())) {
             throw StripeError::refusedValue("A payment method of type {$card->type()} cannot be attached to a customer".(RedirectMethods::usages($card->type()) === [] || RedirectMethods::accountOf($card->type()) !== null ? '.' : ' before it was set up. Use a SetupIntent or setup_future_usage.'));
         }
+        if ($card->isNeverSaved) {
+            throw StripeError::cardUsedBefore($card->id);
+        }
         if ($card->customer === $customer) {
             return; // Nothing changes. Checked in Stripe test mode on 2026-12-28.
         }
@@ -408,6 +458,43 @@ final class Vault
         if ($card->isSpent || $card->isUsed) {
             throw StripeError::cardUsedBefore($card->id);
         }
+    }
+
+    /**
+     * Shares a payment method of your platform with a connected account. One without a customer is used up by it, as by a payment.
+     *
+     * The rules come from Stripe test mode, checked on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/connect/direct-charges-multiple-accounts
+     */
+    public function share(Parameters $params, ?string $account): PaymentMethod
+    {
+        $customer = $this->customerFrom($params, null); // Your platform's.
+        $id = $params->string('payment_method') ?? throw StripeError::customerOfNewCard();
+        if ($account === null) {
+            throw StripeError::refusedValue('A payment method is shared with a connected account. Send its ID as the Stripe-Account header.', 'payment_method');
+        }
+        $card = $this->card($id);
+        if ($card === null || $card->account !== null) {
+            throw StripeError::noSuchPaymentMethod($id);
+        }
+        if ($card->customer === null) {
+            if ($card->isDetached) {
+                throw StripeError::cardUsedBefore($id);
+            }
+            $this->ensureUnused($card);
+        } elseif ($customer === null) {
+            throw StripeError::refusedValue('The payment method belongs to a customer. Send that customer as well.');
+        } elseif ($card->customer !== $customer) {
+            throw StripeError::cardOfAnotherCustomer($id);
+        }
+        if (! in_array($card->type(), [PaymentTypes::CARD, PaymentTypes::BANK_ACCOUNT], true)) {
+            throw StripeError::refusedValue("Payment methods of type {$card->type()} cannot be shared with a connected account.");
+        }
+        $card->isUsed = true;
+        $shared = $card->sharedWith($account);
+
+        return $this->cards[$shared->id] = $shared;
     }
 
     /** A setup was canceled, so its card has been used without anything coming of it. Checked in Stripe test mode on 2026-12-28. */
@@ -475,6 +562,11 @@ final class Vault
 
     public function detach(PaymentMethod $card): void
     {
+        if ($card->source !== null) {
+            $this->removeSource($card, $card->source);
+
+            return;
+        }
         foreach ($this->customers as $customer) {
             if ($customer->defaultPaymentMethod === $card->id) {
                 $before = clone $customer;
@@ -485,6 +577,29 @@ final class Vault
         $previous = $card->customer;
         $card->detach();
         $this->events->record('payment_method.detached', $card, $previous === null ? [] : ['customer' => $previous]);
+    }
+
+    /**
+     * The newest of the other ones becomes the default. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/api/cards/delete
+     */
+    private function removeSource(PaymentMethod $method, Source $source): void
+    {
+        $customer = $this->customers[$method->customer ?? ''] ?? throw new LogicException('A source belongs to a customer.');
+        $before = clone $customer;
+        $gone = clone $method;
+        $method->detach();
+        $customer->defaultSource = $before->defaultSource === $method->id ? array_key_first($this->sources($customer)) : $before->defaultSource;
+        if ($before->defaultPaymentMethod === $method->id) {
+            $customer->defaultPaymentMethod = null;
+            $this->events->changed('customer.updated', $before, $customer);
+            $before->defaultPaymentMethod = null;
+        }
+        $shown = new Source($gone, $source->status);
+        $shown->metadata = $source->metadata;
+        $this->events->record('customer.source.deleted', $shown);
+        $this->events->afterwards(fn () => $this->events->changed('customer.updated', $before, $customer));
     }
 
     /**

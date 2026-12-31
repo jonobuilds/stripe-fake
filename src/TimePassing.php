@@ -28,13 +28,6 @@ final class TimePassing implements Deadlines
      */
     private int $daysBeforeRenewal = 7;
 
-    /**
-     * What the settings of the account do after the last retry. Null when the test has not said so.
-     *
-     * @var 'canceled'|'past_due'|'unpaid'|null
-     */
-    public ?string $afterLastRetry = null;
-
     /** @var (Closure(Customer): list<array{int, Closure(): mixed}>)|null What happens to the invoices of a customer with a test clock that have no subscription. */
     public ?Closure $ofInvoices = null;
 
@@ -274,7 +267,7 @@ final class TimePassing implements Deadlines
     private function tryAgain(Invoice $invoice, Subscription $subscription): void
     {
         if ($invoice->attemptCount >= $this->billing->retries->count()) {
-            $status = $this->afterLastRetry ?? ($subscription->clock === null ? 'canceled' : null);
+            $status = $this->billing->retries->afterLast ?? ($subscription->clock === null ? 'canceled' : null);
             if ($status !== null) {
                 $this->renewals->giveUp($invoice, $status, null);
 

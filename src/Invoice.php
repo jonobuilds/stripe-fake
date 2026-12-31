@@ -101,6 +101,8 @@ final class Invoice
 
     public ?string $defaultPaymentMethod = null;
 
+    public ?string $defaultSource = null;
+
     /** @var 'charge_automatically'|'send_invoice' */
     public string $collectionMethod = 'charge_automatically';
 
@@ -200,6 +202,9 @@ final class Invoice
 
     /** Whether a payment by acss_debit was tried without the ID of its mandate. */
     public bool $missedMandate = false;
+
+    /** Whether Stripe refused to debit a bank account that it has as a source. */
+    public bool $hadLegacyDebit = false;
 
     /** @param  list<InvoiceLine>  $lines  As Stripe shows them: the newest invoice item first, and the periods of a subscription last. */
     private function __construct(
@@ -716,7 +721,7 @@ final class Invoice
 
     public function planNextAttempt(Retries $retries): void
     {
-        $this->nextAttemptAt = $this->now() + $retries->gapAfter($this->attemptCount);
+        $this->nextAttemptAt = $this->payment?->isLegacyDebit === true ? null : $this->now() + $retries->gapAfter($this->attemptCount);
     }
 
     public function stopCollecting(): void
@@ -760,7 +765,11 @@ final class Invoice
     {
         $this->isAwaited = false;
         $this->isAttempted = true;
-        $this->attemptCount = max(1, $this->attemptCount);
+        if ($this->payment?->isLegacyDebit === true) {
+            $this->hadLegacyDebit = true; // Which does not count as an attempt.
+        } else {
+            $this->attemptCount = max(1, $this->attemptCount);
+        }
     }
 
     /** @link https://docs.stripe.com/api/invoices/void */
@@ -948,7 +957,7 @@ final class Invoice
             ...($isDraft || $this->customerThen === [] ? $this->customerNow() : $this->customerThen),
             'customer_tax_ids' => $isDraft ? $this->taxIdsNow() : $this->taxIdsThen,
             'default_payment_method' => $this->defaultPaymentMethod,
-            'default_source' => null,
+            'default_source' => $this->defaultSource,
             'default_tax_rates' => TaxRates::show($this->taxRates, $version),
             'description' => $this->description,
             'discounts' => array_column($this->discounts, 'id'),

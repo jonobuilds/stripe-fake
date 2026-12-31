@@ -24,6 +24,13 @@ final class Retries
 
     private const MOST_CUSTOM = 3;
 
+    /**
+     * What the settings of the account do after the last retry. Null when the test has not said so.
+     *
+     * @var 'canceled'|'past_due'|'unpaid'|null
+     */
+    public ?string $afterLast = null;
+
     /** @var non-empty-list<int> The seconds before each of them. */
     private array $gaps;
 

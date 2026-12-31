@@ -120,8 +120,8 @@ final readonly class Files implements Endpoints
         return is_string($content) ? $content : throw new StripeFakeException("The content of {$id} is gone, because its verification was redacted.");
     }
 
-    /** A picture that a person took on Stripe's page. */
-    public function picture(?string $account, string $purpose, string $report): Record
+    /** A picture that a person took on Stripe's page, for a report, or that a test token stands for. */
+    public function picture(?string $account, string $purpose, ?string $report = null): Record
     {
         $id = Id::make('file');
         $content = (string) base64_decode(self::PICTURE, true);

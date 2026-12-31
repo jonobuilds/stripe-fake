@@ -103,7 +103,7 @@ final readonly class Lists implements Endpoints
         );
     }
 
-    private static function matches(mixed $wanted, mixed $value): bool
+    public static function matches(mixed $wanted, mixed $value): bool
     {
         if (is_array($wanted) && is_array($value)) {
             foreach ($wanted as $name => $entry) {

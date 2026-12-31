@@ -18,6 +18,8 @@ final class Subscription
 
     public ?string $defaultPaymentMethod = null;
 
+    public ?string $defaultSource = null;
+
     /** Whether the card that pays becomes the default of the subscription. */
     public ?string $saveDefaultPaymentMethod = 'off';
 
@@ -997,7 +999,7 @@ final class Subscription
             'customer' => $this->customer,
             'days_until_due' => $this->daysUntilDue,
             'default_payment_method' => $this->defaultPaymentMethod,
-            'default_source' => null,
+            'default_source' => $this->defaultSource,
             'default_tax_rates' => TaxRates::show($this->taxRates, $version),
             'description' => $this->description,
             'ended_at' => $this->endedAt,

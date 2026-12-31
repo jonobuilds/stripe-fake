@@ -145,7 +145,7 @@ final readonly class Onboarding
     /** @return list<array{name: string, last4: string, is_default: bool}> */
     public function banks(Record $account): array
     {
-        return array_values(array_map(fn (Record $bank): array => ['name' => (string) $bank->text('bank_name'), 'last4' => (string) $bank->text('last4'), 'is_default' => $bank->is('default_for_currency')], $this->library->records('bank_account', $account->id)));
+        return array_values(array_map(fn (Record $bank): array => ['name' => (string) ($bank->text('bank_name') ?? $bank->text('brand')), 'last4' => (string) $bank->text('last4'), 'is_default' => $bank->is('default_for_currency')], ExternalAccounts::all($this->library, $account->id)));
     }
 
     /** @param  array<string, string>  $details  As in the bank_account of /v1. */

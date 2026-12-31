@@ -79,7 +79,7 @@ final class CoreAccounts implements Endpoints
         }, function (Record $known): ?array {
             $account = $this->library->onAnyAccount(self::KIND, $known->id);
 
-            return $account === null || $account->is(SharedAccounts::FROM_V1) ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, $this->library->records('bank_account', $known->id) !== []));
+            return $account === null || $account->is(SharedAccounts::FROM_V1) ? null : AccountNeeds::inV1(AccountNeeds::of($account->values, $this->persons->representative($account)?->values, ExternalAccounts::all($this->library, $known->id) !== []));
         }, fn (Record $gone) => $this->tell($gone, 'disconnected', '', isAsked: false), $this->adopt(...));
         $accounts->end = $this->end(...);
         $accounts->sharePerson = function (Record $person, bool $isGone): void {

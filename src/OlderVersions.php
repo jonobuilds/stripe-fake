@@ -44,6 +44,10 @@ final readonly class OlderVersions
     /** What an event was called then: https://docs.stripe.com/changelog/2020-08-27/renames-automatically-updated-event-type */
     public static function typeOf(string $type, ?string $version): string
     {
+        if ($version !== null && preg_match('/^apps?\\.install\\./', $type) === 1) { // https://docs.stripe.com/stripe-apps/events
+            return ($version < ApiVersion::September2026->value ? 'app' : 'apps').strstr($type, '.');
+        }
+
         return $type === 'payment_method.automatically_updated' && $version !== null && $version < '2020-08-27' ? 'payment_method.card_automatically_updated' : $type;
     }
 
