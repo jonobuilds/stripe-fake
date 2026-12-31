@@ -6,7 +6,7 @@ description: Test Stripe code in Rust with the stripe-fake crate, from an axum a
 
 ## Introduction
 
-The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) gives each of your tests a Stripe of its own. It starts the [local server](/guide/local-server), makes up a key, and checks for problems at the end of the test:
+The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) gives each of your tests a Stripe of its own. It starts the [local server](/guide/local-server), makes up a key, and checks for problems at the end of the test. You need no Stripe account and no real key:
 
 ```rust
 use stripe_fake::StripeFake;

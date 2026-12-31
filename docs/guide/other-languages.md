@@ -24,7 +24,7 @@ The command and the `/_fake` address can still change in any release.
 
 The examples below all test the same thing: a customer whose card has insufficient funds. Each takes these steps:
 
-1. **Make up a key.** Every key has a Stripe of its own, which starts empty, so tests can run side by side.
+1. **Make up a key.** It needs no Stripe account, only `sk_test_` at the beginning. Every key has a Stripe of its own, which starts empty, so tests can run side by side.
 2. **Give the library the address of the server.** It is `http://127.0.0.1:12111`.
 3. **Choose what happens.** Send [steps](/guide/local-server#choosing-what-happens) to `/_fake`, with the same key.
 4. **Run your code,** and check what it does with the answer. The examples call Stripe directly, where your test would call your application.

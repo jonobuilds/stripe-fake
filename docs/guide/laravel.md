@@ -27,6 +27,18 @@ it('pays for an order', function () {
 stripe-php does not use Laravel's HTTP client, so `Http::fake()` has no effect on it.
 :::
 
+## Keys for your tests
+
+You need no real Stripe keys. Make some up in `phpunit.xml`, under the names that your application reads:
+
+```xml
+<env name="STRIPE_KEY" value="pk_test_example"/>
+<env name="STRIPE_SECRET" value="sk_test_example"/>
+<env name="STRIPE_WEBHOOK_SECRET" value="whsec_example"/>
+```
+
+They are safe to commit. [Live keys are refused](/guide/getting-started#keys).
+
 ## Installing the fake for every test
 
 When most of your tests touch Stripe, install the fake once in `tests/Pest.php`. Each test still gets an empty Stripe of its own:
@@ -161,7 +173,7 @@ class AppServiceProvider extends ServiceProvider
 }
 ```
 
-Leave out the `boot` method if you don't use Cashier. In your local `.env`, use the address of the server:
+Leave out the `boot` method if you don't use Cashier. In your local `.env`, use the address of the server. The key and the secret are made up here too:
 
 ```ini
 STRIPE_BASE=http://127.0.0.1:12111
