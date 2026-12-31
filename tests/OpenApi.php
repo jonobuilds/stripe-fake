@@ -119,6 +119,7 @@ final class OpenApi
         $unlisted = ['chaps', ...($isFirst ? ['ach', 'domestic_wire_us', 'swift'] : [])];
         foreach ($values as $name => $value) {
             $values[$name] = match (true) {
+                $name === 'request_three_d_secure' && $isFirst && $value === 'challenge' => 'any', // Stripe takes and shows it here too. Checked in Stripe test mode on 2026-12-30.
                 ! is_array($value) => $value,
                 $name === 'supported_networks' && Version::isBefore('2026-07-29.dahlia') => array_values(array_diff($value, $unlisted)),
                 $name === 'financial_addresses' && $isFirst => self::withoutUnlistedTransfers(array_values(array_filter($value, fn (mixed $address): bool => ! in_array($address['type'] ?? null, ['aba', 'swift'], true)))),
