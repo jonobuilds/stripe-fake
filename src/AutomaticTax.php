@@ -78,6 +78,9 @@ final readonly class AutomaticTax
             throw self::noOwnRates();
         }
         foreach ($items as $item) {
+            if ($item instanceof InvoiceItem && $item->taxAmounts !== []) {
+                throw self::noOwnAmounts();
+            }
             $this->ensureFitsPrice($item->price, $item->taxRates !== []);
         }
     }
@@ -101,6 +104,11 @@ final readonly class AutomaticTax
                 throw StripeError::refusedValue("The shipping rate {$rate->id} has no tax_behavior, which automatic tax needs. Set it to exclusive or inclusive.", "shipping_options[{$place}]");
             }
         }
+    }
+
+    public static function noOwnAmounts(): StripeError
+    {
+        return StripeError::refusedValue('Automatic tax and tax_amounts do not go together.'); // Checked in Stripe test mode on 2026-12-31.
     }
 
     private static function noOwnRates(): StripeError

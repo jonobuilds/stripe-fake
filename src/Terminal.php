@@ -281,9 +281,10 @@ final readonly class Terminal implements Endpoints
      * @param  array<string, mixed>  $given
      * @return array<string, mixed>
      */
-    private function configuration(array $given): array
+    private function configuration(array $given, RecordedRequest $request): array
     {
         self::ensureTips($given);
+        $this->ensurePictures($given, $request);
 
         return [...array_filter($given, fn (mixed $value): bool => $value !== null), 'is_account_default' => false, 'name' => $given['name'] ?? ''];
     }
@@ -300,9 +301,25 @@ final readonly class Terminal implements Endpoints
             throw StripeError::noSuch(404, 'configuration', $configuration->id, 'configuration');
         }
         self::ensureTips($given);
+        $this->ensurePictures($given, $request);
         $name = array_key_exists('name', $given) ? ['name' => $given['name'] ?? ''] : [];
 
         return array_filter([...Input::merge($configuration->values, $given), ...$name], fn (mixed $value): bool => $value !== null);
+    }
+
+    /**
+     * The picture that a kind of reader shows has to be a file. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function ensurePictures(array $given, RecordedRequest $request): void
+    {
+        foreach ($given as $reader => $terms) {
+            $file = is_array($terms) ? $terms['splashscreen'] ?? null : null;
+            if (is_string($file) && $file !== '' && $this->library->record('file', $file, $request->account()) === null) {
+                throw StripeError::noSuch(400, 'file_upload', $file, "{$reader}[splashscreen]");
+            }
+        }
     }
 
     /** @param  array<string, mixed>  $given */

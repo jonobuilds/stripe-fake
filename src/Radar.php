@@ -49,6 +49,12 @@ final class Radar implements Endpoints
         return [self::EVALUATIONS => $this->evaluate(...)];
     }
 
+    /** As Stripe.js does it in the browser of the customer. */
+    public function startSession(?string $account): string
+    {
+        return $this->library->add(new Record(RadarOptions::SESSION, Id::make('rse'), $account))->id;
+    }
+
     public function add(string $rule): RadarRule
     {
         $made = new RadarRule($rule);
@@ -178,6 +184,25 @@ final class Radar implements Endpoints
     }
 
     /**
+     * Names without an address: the answer has an empty one.
+     *
+     * @param  array<array-key, mixed>  $details
+     * @return array<array-key, mixed>
+     */
+    private static function withAddresses(array $details): array
+    {
+        $empty = array_fill_keys(['city', 'country', 'line1', 'line2', 'postal_code', 'state'], null);
+        if (is_array($details['shipping_details'] ?? null)) {
+            $details['shipping_details'] += ['address' => $empty];
+        }
+        if (is_array($details['payment_method_details'] ?? null) && is_array($details['payment_method_details']['billing_details'] ?? null)) {
+            $details['payment_method_details']['billing_details'] += ['address' => $empty];
+        }
+
+        return $details;
+    }
+
+    /**
      * What Radar thinks of a payment that another company processes. Stripe opens this to accounts that ask for it, so it follows the
      * documentation only.
      *
@@ -203,6 +228,10 @@ final class Radar implements Endpoints
             throw StripeError::refusedValue('The signals have to include fraudulent_payment.', 'requested_signals');
         }
 
+        if (is_array($details['payment_method_details'] ?? null)) {
+            $details['payment_method_details']['payment_method'] = $card->id;
+        }
+        $given['payment_details'] = $details = self::withAddresses($details);
         $facts = $this->about(new PaymentIntent(0, 'usd', 'automatic', 'automatic', null, $request->account()), $card);
         $signals = [];
         foreach (array_filter($asked, is_string(...)) as $name) {

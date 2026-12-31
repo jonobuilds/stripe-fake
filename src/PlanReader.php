@@ -23,9 +23,10 @@ final readonly class PlanReader
      * The items of a new subscription.
      *
      * @param  string|null  $currency  Of all prices. Null when the request itself names it, or for that of the first price.
+     * @param  bool  $isPreview  Whether a preview asks, which takes parameters for items that exist too.
      * @return non-empty-list<SubscriptionItem>
      */
-    public function newItems(Parameters $params, Customer $customer, int $now, BillingMode $mode, string $name = 'items', ?string $currency = null): array
+    public function newItems(Parameters $params, Customer $customer, int $now, BillingMode $mode, string $name = 'items', ?string $currency = null, bool $isPreview = false): array
     {
         if ($params->isEmpty($name)) {
             throw StripeError::emptyParameter($name);
@@ -34,7 +35,10 @@ final readonly class PlanReader
         $currency ??= $params->string('currency');
         $currency = $currency === null ? null : strtolower($currency);
         $items = [];
-        foreach ($params->each($name, ['billing_thresholds', 'current_trial', 'discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates']) as $given) {
+        foreach ($params->each($name, ['billing_thresholds', 'current_trial', 'discounts', 'metadata', 'plan', 'price', 'price_data', 'quantity', 'tax_rates', ...($isPreview ? ['clear_usage', 'deleted', 'id'] : [])]) as $given) {
+            if ($isPreview) {
+                self::ensureNew($given, $mode);
+            }
             $trial = $this->trialOffer($given, $account, $currency, $now, $mode);
             $price = $trial[0] ?? $this->price($given, $account, $currency);
             $currency = $price->currency;
@@ -47,6 +51,23 @@ final readonly class PlanReader
         $this->ensureOneTrial($items, $params, 'trial_end');
 
         return $items === [] ? throw StripeError::missingParameter($name) : $items;
+    }
+
+    /** An item of a subscription that does not exist yet. Checked in Stripe test mode on 2026-12-31. */
+    private static function ensureNew(Parameters $given, BillingMode $mode): void
+    {
+        if ($given->has('clear_usage') && $mode !== BillingMode::Classic) {
+            throw StripeError::billingRule('With the flexible billing mode, clear_usage is not supported.');
+        }
+        if ($given->notEmpty('id') !== null) {
+            throw StripeError::billingRule('An item of a subscription can only change together with that subscription.');
+        }
+        if ($given->boolean('deleted')) {
+            throw StripeError::billingRule('The subscription has no item with this ID.');
+        }
+        if ($given->boolean('clear_usage')) {
+            throw StripeError::billingRule('clear_usage is for an item with a metered price that is taken away.');
+        }
     }
 
     /**

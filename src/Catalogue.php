@@ -144,6 +144,12 @@ final class Catalogue
         return isset($this->deletedProducts[$this->slot($id, $account)]);
     }
 
+    /** For a new product with the ID of one that was deleted. */
+    public function forgetDeleted(string $id, ?string $account): void
+    {
+        unset($this->deletedProducts[$this->slot($id, $account)]);
+    }
+
     /** @link https://docs.stripe.com/api/prices/create */
     public function hasMeter(string $id, ?string $account): bool
     {

@@ -60,7 +60,7 @@ final readonly class Connect
         if ($terms->destination === null || ($passed === 0 && $charge->transfers !== [])) {
             return;
         }
-        $transfer = $charge->transfers[] = $this->transfers->send($passed, $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee, settles: $payment->settlesIn);
+        $transfer = $charge->transfers[] = $this->transfers->send($passed, $payment->currency, $terms->destination, $payment->account, $charge, fee: $fee, settles: $payment->settlesIn, texts: $terms->texts);
         $charge->transfer ??= $transfer;
         // Checked in Stripe test mode on 2026-12-29, for each capture method.
         if ($payment->captureFor($charge->type()) === 'automatic_async') {

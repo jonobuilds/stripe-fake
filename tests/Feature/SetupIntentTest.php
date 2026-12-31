@@ -143,7 +143,9 @@ it('stops the test rather than guess', function (Closure $call, string $names) {
     expect(thrownBy($call))->toBeInstanceOf(UnsupportedRequest::class)
         ->and(StripeFake::finish())->toHaveCount(1)->{0}->toContain($names);
 })->with([
-    'single_use' => [fn () => newSetup(['single_use' => ['amount' => 1, 'currency' => 'gbp']]), 'single_use'],
+    'an account that is no test one' => [fn () => stripe()->setupIntents->create(methodTypes('us_bank_account') + ['confirm' => true, 'payment_method_data' => [
+        'type' => 'us_bank_account', 'us_bank_account' => ['account_number' => '1', 'routing_number' => '110000000', 'account_holder_type' => 'individual'], 'billing_details' => ['name' => 'Ada'],
+    ]]), 'a bank account that is none of those'],
 ]);
 
 // Stripe test mode, checked on 2026-12-28.

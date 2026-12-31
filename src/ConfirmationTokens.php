@@ -34,17 +34,24 @@ final readonly class ConfirmationTokens implements Endpoints
     private function create(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, self::CREATE);
-        foreach (array_diff(array_keys($given), ['payment_method', 'return_url', 'setup_future_usage', 'shipping']) as $name) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter (use payment_method with a test card, such as pm_card_visa)");
+        $params = Parameters::ofPage($request);
+        // Checked in Stripe test mode on 2026-12-31, like the other types and what the customer agrees to.
+        if (isset($given['payment_method'], $given['payment_method_data'])) {
+            throw StripeError::refusedValue('Send either payment_method or payment_method_data, not both.', 'payment_method');
         }
-        $name = is_string($given['payment_method'] ?? null) ? $given['payment_method'] : throw StripeError::missingParameter('payment_method');
-        $card = $this->vault->find($name, $request->account(), Parameters::ofPage($request));
-        if ($card->type() !== PaymentTypes::CARD) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "a payment method of type {$card->type()}");
+        if (isset($given['payment_method_data'])) {
+            $data = $params->nested('payment_method_data', null);
+            $data->required('type');
+            $card = $this->vault->makeFromDetails((string) PaymentTypes::ofMethod($data), $request->account(), $data, $version);
+        } else {
+            $card = $this->vault->find($params->string('payment_method') ?? throw StripeError::refusedValue('A confirmation token needs payment_method or payment_method_data.'), $request->account(), $params);
         }
+        $options = is_array($given['payment_method_options'] ?? null) ? $given['payment_method_options'] : null;
         $token = $this->library->add(new Record('confirmation_token', Id::make('ctoken'), $request->account(), [
             'expires_at' => Clock::now() + self::HOURS * 3600,
+            'mandate_data' => $card->type() === PaymentTypes::CARD ? null : ['customer_acceptance' => ['online' => ['ip_address' => '127.0.0.1', 'user_agent' => 'stripe-fake'], 'type' => 'online']],
             'payment_intent' => null,
+            'payment_method_options' => $options === null ? null : ['card' => ['cvc_token' => null] + (is_array($options['card'] ?? null) ? $options['card'] : [])],
             'payment_method_preview' => $card->preview($version),
             'return_url' => $given['return_url'] ?? null,
             'setup_future_usage' => $given['setup_future_usage'] ?? null,
@@ -98,6 +105,7 @@ final readonly class ConfirmationTokens implements Endpoints
             'setup_future_usage' => $kind === 'payment_intent' ? $token->text('setup_future_usage') : null,
             'shipping' => $kind === 'payment_intent' ? $token->map('shipping') : null,
             'mandate_data' => $token->map('mandate_data'),
+            'payment_method_options' => array_filter(['card' => array_filter(is_array($token->map('payment_method_options')['card'] ?? null) ? $token->map('payment_method_options')['card'] : [])]) + (is_array($request->params['payment_method_options'] ?? null) ? $request->params['payment_method_options'] : []),
         ], fn (string|array|null $value): bool => $value !== null && $value !== []));
     }
 

@@ -191,7 +191,7 @@ final readonly class Credits implements Deadlines, Endpoints
             throw StripeError::rule('A customer can have '.self::MOST_UNUSED.' unused credit grants at most.');
         }
         $grant = $this->library->add(new Record('billing.credit_grant', Id::make('credgr_test'), $request->account(), [
-            'category' => 'paid', 'effective_at' => $now, 'expires_at' => null, 'metadata' => [], 'name' => null, 'priority' => 50,
+            'category' => 'paid', 'effective_at' => $now, 'expires_at' => null, 'metadata' => [], 'name' => '', 'priority' => 50,
             ...$given,
             'updated' => $now, 'voided_at' => null, 'test_clock' => $owner->clock?->id,
         ], $now));

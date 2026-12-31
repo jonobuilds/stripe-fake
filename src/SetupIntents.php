@@ -59,7 +59,7 @@ final class SetupIntents implements Endpoints
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
             'attach_to_self', 'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions', 'use_stripe_sdk',
-            'excluded_payment_method_types', 'payment_method_configuration',
+            'excluded_payment_method_types', 'on_behalf_of', 'payment_method_configuration', 'single_use',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -71,12 +71,12 @@ final class SetupIntents implements Endpoints
         $setup->description = $params->string('description');
         $setup->metadata = $params->map('metadata');
 
-        $setup->directions = $params->has('flow_directions') ? $params->strings('flow_directions') : null;
-        foreach ($setup->directions ?? [] as $place => $direction) {
-            if (! in_array($direction, ['inbound', 'outbound'], true)) {
-                throw StripeError::rule('A direction is inbound or outbound.', "flow_directions[{$place}]"); // Checked in Stripe test mode on 2026-12-29.
-            }
+        $setup->directions = self::directions($params, null);
+        $setup->onBehalfOf = $params->notEmpty('on_behalf_of');
+        if ($setup->onBehalfOf !== null) {
+            $this->accounts->ensureExists($setup->onBehalfOf, 'on_behalf_of', 'on_behalf_of');
         }
+        $setup->singleUse = self::singleUse($params);
         $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])), 'setup'), $params, $setup->account);
         $setup->types = $this->offers->choose($setup->types, $params, 'setup', $setup->account, null, $setup->usage);
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
@@ -122,7 +122,7 @@ final class SetupIntents implements Endpoints
     /** @link https://docs.stripe.com/api/setup_intents/retrieve */
     public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        Parameters::refuseAll($request);
+        Parameters::refuseAll($request->without('client_secret')); // Stripe ignores it with a secret key, even a wrong one. Checked in Stripe test mode on 2026-12-31.
 
         return new Response(200, $this->find($id, $request)->toArray($version));
     }
@@ -130,9 +130,10 @@ final class SetupIntents implements Endpoints
     /** @link https://docs.stripe.com/api/setup_intents/confirm */
     public function confirm(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
+        $request = $request->without('client_secret'); // As in retrieve().
         $sent = $request;
         $request = $this->tokens->replace($request, 'setup_intent', $this->find($id, $request)->usage);
-        $params = Parameters::read($request, $version, self::CONFIRM, ['mandate_data', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
+        $params = Parameters::read($request, $version, self::CONFIRM, ['allowed_payment_method_types', 'mandate_data', 'payment_method', 'payment_method_data', 'payment_method_options', 'payment_method_types', 'return_url', 'use_stripe_sdk'], undocumented: ['use_stripe_sdk']);
         $setup = $this->find($id, $request);
         $isWaiting = false;
 
@@ -155,7 +156,7 @@ final class SetupIntents implements Endpoints
         }
         $this->tokens->ensureFits($sent, $setup->automaticPaymentMethods);
         AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
-        $types = $this->types($setup->types->with($params, 'setup'), $params, $setup->account);
+        $types = $this->types($this->typesNamed($setup, $params), $params, $setup->account);
         $setup->types = $types;
         $this->usePaymentMethod($setup, $params, $version);
         try {
@@ -171,17 +172,18 @@ final class SetupIntents implements Endpoints
     /** @link https://docs.stripe.com/api/setup_intents/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['attach_to_self', 'customer', 'description', 'excluded_payment_method_types', 'metadata', 'payment_method', 'payment_method_configuration', 'payment_method_options']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['allowed_payment_method_types', 'attach_to_self', 'customer', 'description', 'excluded_payment_method_types', 'flow_directions', 'metadata', 'payment_method', 'payment_method_configuration', 'payment_method_data', 'payment_method_options', 'payment_method_types']);
         $setup = $this->find($id, $request);
 
         // Which parts can still change comes from Stripe test mode, checked on 2026-12-28.
-        if (in_array($setup->status, ['succeeded', 'canceled'], true) && ($params->has('customer') || $params->has('payment_method'))) {
+        if (in_array($setup->status, ['succeeded', 'canceled'], true) && ($params->has('customer') || $params->has('payment_method') || $params->has('payment_method_data'))) {
             throw StripeError::unexpectedSetupState($setup, $version, "Only the description and metadata of this SetupIntent can change, because its status is {$setup->status}.");
         }
         // Everything is read before anything changes, so that a refused update leaves the setup as it was.
         try {
             self::ensureCardOptions($params, null, isConfirmed: false);
-            $types = $this->types($setup->types->with($params), $params, $setup->account);
+            $types = $this->types($this->typesNamed($setup, $params), $params, $setup->account);
+            $directions = self::directions($params, $setup->directions);
         } catch (StripeError $error) {
             throw $error->about($setup, $version);
         }
@@ -199,12 +201,12 @@ final class SetupIntents implements Endpoints
             if ($params->has('attach_to_self') && $setup->isForSelf === null && ! $params->has('payment_method')) {
                 throw StripeError::rule('Send the payment_method together with attach_to_self.', 'attach_to_self');
             }
-            $types = $this->offers->choose($this->types($setup->types->with($params, 'setup'), $params, $setup->account), $params, 'setup', $setup->account, null, $setup->usage);
+            $types = $this->offers->choose($types, $params, 'setup', $setup->account, null, $setup->usage);
             $attached = $this->methodOf($setup);
             $types = $attached === null ? $types : $types->including($attached->type(), 'setup');
             $before = $setup->types;
             $setup->types = $types;
-            $given = $params->string('payment_method');
+            $given = $params->string('payment_method') ?? $this->makeMethod($setup, $params, $version);
             $card = $given === null || $given === '' || $given === $setup->paymentMethod
                 ? $setup->paymentMethod
                 : $this->use($given, $setup, $customer, $params);
@@ -217,6 +219,7 @@ final class SetupIntents implements Endpoints
         $setup->customer = $customer;
         $setup->types = $types;
         $setup->isForSelf = $isForSelf;
+        $setup->directions = $directions;
         $setup->description = $description;
         $setup->metadata = Metadata::merge($setup->metadata, $metadata);
         if ($given !== null) {
@@ -588,6 +591,9 @@ final class SetupIntents implements Endpoints
         if ($setup->isForSelf === true && $card->type() !== 'us_bank_account') {
             throw StripeError::rule("A payment method of the type {$card->type()} cannot be attached to your own account.", code: 'payment_method_unsupported_type');
         }
+        if ($setup->singleUse !== null && ! PaymentTypes::isDebit($card->type())) { // Checked in Stripe test mode on 2026-12-31 with a card.
+            throw StripeError::rule("A setup with single_use cannot save a payment method of type {$card->type()}.", code: 'setup_intent_invalid_parameter');
+        }
         if ($this->accounts->takesNoPayments($setup->account)) {
             $setup->start();
             $setup->fail(StripeError::chargesDisabledError(), $card);
@@ -781,14 +787,7 @@ final class SetupIntents implements Endpoints
 
     private function usePaymentMethod(SetupIntent $setup, Parameters $params, ApiVersion $version): void
     {
-        $given = $params->string('payment_method');
-        if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['allow_redisplay', 'billing_details', 'card', 'metadata', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
-            $data->required('type');
-            $type = $given === null ? PaymentTypes::ofMethod($data) : throw StripeError::refusedValue('Send either payment_method or payment_method_data, not both.'); // Checked in Stripe test mode on 2026-12-30.
-            self::ensureSaves((string) $type, $setup->usage, $params);
-            $given = $this->vault->makeFromDetails((string) $type, $setup->account, $data, $version)->id;
-        }
+        $given = $this->makeMethod($setup, $params, $version) ?? $params->string('payment_method');
         if ($given !== null) {
             if ($given !== $setup->paymentMethod) {
                 $setup->paymentMethod = $this->use($given, $setup, $setup->customer, $params);
@@ -798,6 +797,78 @@ final class SetupIntents implements Endpoints
         if ($params->has('mandate_data')) {
             $setup->acceptance = Mandate::read($params, $this->vault->card($setup->paymentMethod)?->type());
         }
+    }
+
+    /** The payment method that a request describes instead of naming one. */
+    private function makeMethod(SetupIntent $setup, Parameters $params, ApiVersion $version): ?string
+    {
+        if (! $params->has('payment_method_data')) {
+            return null;
+        }
+        $data = $params->nested('payment_method_data', ['allow_redisplay', 'billing_details', 'card', 'metadata', 'radar_options', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
+        $data->required('type');
+        $type = $params->has('payment_method') ? throw StripeError::refusedValue('Send either payment_method or payment_method_data, not both.') : (string) PaymentTypes::ofMethod($data); // Checked in Stripe test mode on 2026-12-30.
+        self::ensureSaves($type, $setup->usage, $params);
+
+        return $this->vault->makeFromDetails($type, $setup->account, $data, $version)->id;
+    }
+
+    /** With the types and options that a later request names. Checked in Stripe test mode on 2026-12-31. */
+    private function typesNamed(SetupIntent $setup, Parameters $params): PaymentTypes
+    {
+        $name = PaymentTypes::parameter($params);
+        if ($name === null) {
+            return $setup->types->with($params, 'setup');
+        }
+        if ($setup->types->namedBy === null || $setup->types->namedBy === MethodConfigurations::NAMED) {
+            throw StripeError::refusedValue("The payment methods of this SetupIntent come from your settings, so {$name} cannot name them.");
+        }
+        $types = PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])), 'setup')->remembering($setup->types)->with($params, 'setup');
+        foreach ($types->types as $type) {
+            self::ensureSaves($type, $setup->usage, $params, $types->namedBy);
+        }
+        $method = $params->has('payment_method') || $params->has('payment_method_data') ? null : $this->methodOf($setup)?->type();
+        if ($method !== null && ! in_array($method, $types->types, true)) {
+            throw StripeError::refusedValue("The payment method of this SetupIntent is of type {$method}, which {$name} does not have.");
+        }
+
+        return $types;
+    }
+
+    /**
+     * @param  list<string>|null  $current
+     * @return list<string>|null
+     */
+    private static function directions(Parameters $params, ?array $current): ?array
+    {
+        if ($params->isEmpty('flow_directions')) {
+            throw StripeError::emptyParameter('flow_directions'); // Checked in Stripe test mode on 2026-12-31.
+        }
+        $directions = $params->has('flow_directions') ? $params->strings('flow_directions') : $current;
+        foreach ($directions ?? [] as $place => $direction) {
+            if (! in_array($direction, ['inbound', 'outbound'], true)) {
+                throw StripeError::rule('A direction is inbound or outbound.', "flow_directions[{$place}]"); // Checked in Stripe test mode on 2026-12-29.
+            }
+        }
+
+        return $directions;
+    }
+
+    /**
+     * For one payment only, whose amount the mandate names. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/setup_intents/create#create_setup_intent-single_use
+     *
+     * @return array{amount: int, currency: string}|null
+     */
+    private static function singleUse(Parameters $params): ?array
+    {
+        if (! $params->has('single_use')) {
+            return null;
+        }
+        $given = $params->nested('single_use', ['amount', 'currency']);
+
+        return ['amount' => $given->amount('amount', $given->required('amount')), 'currency' => strtolower($given->required('currency'))];
     }
 
     private function find(string $id, RecordedRequest $request): SetupIntent

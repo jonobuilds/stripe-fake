@@ -110,7 +110,7 @@ final class PaymentIntents implements Deadlines, Endpoints
             'confirm', 'off_session', 'payment_method', 'return_url', 'customer', 'setup_future_usage',
             'application_fee_amount', 'on_behalf_of', 'transfer_data',
             'allowed_payment_method_types', 'error_on_requires_action', 'mandate', 'mandate_data', 'payment_method_data', 'payment_method_options', 'shipping', 'use_stripe_sdk', 'source',
-            'amount_details', 'excluded_payment_method_types', 'hooks', 'payment_details', 'payment_method_configuration', 'statement_descriptor',
+            'amount_details', 'excluded_payment_method_types', 'hooks', 'payment_details', 'payment_method_configuration', 'radar_options', 'statement_descriptor',
         ], undocumented: ['source']);
         [$params, $isBySource] = $this->withSource($request, $params, $params->string('customer'), $params->boolean('confirm'), $version, self::CREATE);
 
@@ -153,7 +153,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->shipping = ShippingDetails::read($params);
 
         $payment->customer = $this->vault->customerFrom($params, $payment->account);
-        $payment->setupFutureUsage = $this->futureUsage($params);
+        $payment->setupFutureUsage = $this->futureUsage($params, null);
+        RadarOptions::ensure($params, $this->library, $payment->account);
         self::refuseSetupOptions($params);
         $payment->types = $this->offers->choose(PaymentTypes::read($params, PaymentTypes::known()), $params, 'payment', $payment->account, $currency);
         StatementDescriptor::ensureNoCard($params, $payment->types);
@@ -208,9 +209,10 @@ final class PaymentIntents implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/payment_intents/confirm */
     public function confirm(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
+        $request = $request->without('client_secret'); // As in retrieve().
         $sent = $request;
         $request = $this->tokens->replace($request, 'payment_intent');
-        $readParams = fn (RecordedRequest $request): Parameters => Parameters::read($request, $version, self::CONFIRM, ['capture_method', 'error_on_requires_action', 'mandate', 'mandate_data', 'payment_method_types', 'allowed_payment_method_types', 'receipt_email', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping', 'use_stripe_sdk', 'source'], undocumented: ['use_stripe_sdk', 'source']);
+        $readParams = fn (RecordedRequest $request): Parameters => Parameters::read($request, $version, self::CONFIRM, ['capture_method', 'error_on_requires_action', 'mandate', 'mandate_data', 'payment_method_types', 'allowed_payment_method_types', 'receipt_email', 'off_session', 'payment_method', 'payment_method_data', 'payment_method_options', 'return_url', 'setup_future_usage', 'shipping', 'use_stripe_sdk', 'source', 'amount_details', 'excluded_payment_method_types', 'hooks', 'payment_details', 'radar_options'], undocumented: ['use_stripe_sdk', 'source']);
         $params = $readParams($request);
         $payment = $this->find($id, $request);
         [$params, $isBySource] = $this->withSource($request, $params, $payment->customer, false, $version, self::CONFIRM);
@@ -244,6 +246,12 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->tokens->ensureFits($sent, $payment->automaticPaymentMethods);
         $shared = $this->sharedTokens->named($params, $payment->account);
         $types = $this->typesNamed($payment, $params);
+        if ($params->has('excluded_payment_method_types')) {
+            if ($payment->automaticPaymentMethods === null) {
+                throw StripeError::refusedValue('Only a payment with automatic_payment_methods can leave out payment methods with excluded_payment_method_types.'); // Checked in Stripe test mode on 2026-12-31.
+            }
+            $types = $this->offers->choose($types, $params, 'payment', $payment->account, $payment->currency);
+        }
         try {
             $this->ensureReady($payment, $types, $params);
         } catch (StripeError $error) {
@@ -256,7 +264,11 @@ final class PaymentIntents implements Deadlines, Endpoints
         $captureMethod = $params->oneOf('capture_method', ['automatic', 'automatic_async', 'manual']) ?? $payment->captureMethod;
         $types->ensureFor($params, $payment->currency, $captureMethod, $payment->customer);
         $shipping = ShippingDetails::read($params, $payment->shipping);
-        $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
+        $usage = $this->futureUsage($params, $payment->setupFutureUsage);
+        RadarOptions::ensure($params, $this->library, $payment->account);
+        $details = $params->has('amount_details') ? $payment->details->with($params, $payment->amount, $payment->account) : $payment->details;
+        $order = self::orderOf($params, $payment->paymentDetails);
+        $calculation = $this->calculation($params, $payment->taxCalculation, $payment->account);
         try {
             $this->ensureSavesOnSession($payment, $types, $usage, $params);
             $this->ensureCardOptions($payment, $params, isConfirming: true);
@@ -287,6 +299,9 @@ final class PaymentIntents implements Deadlines, Endpoints
             $payment->status = 'requires_confirmation';
         }
         $payment->shipping = $shipping;
+        $payment->details = $details;
+        $payment->paymentDetails = $order;
+        $payment->taxCalculation = $calculation;
         $this->tokens->wasUsed($sent, 'payment_intent', $payment->id);
 
         return $this->attempt($payment, $params, $version, $isWaiting, isSilent: $isWaiting && (! $startsAgain || $keepsPage) && $isSame, returnsElsewhere: $returnsElsewhere);
@@ -339,7 +354,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $terms = $this->terms($payment, $params)->ensureWithin($amount);
         $metadata = $params->metadata();
         $shipping = ShippingDetails::read($params, $payment->shipping, canGo: true);
-        $usage = $this->futureUsage($params) ?? $payment->setupFutureUsage;
+        $usage = $this->futureUsage($params, $payment->setupFutureUsage);
         $customer = $this->vault->customerFrom($params, $payment->account) ?? $payment->customer;
         if ($payment->customer !== null && $customer !== $payment->customer) {
             throw StripeError::unexpectedState($payment, $version, 'The customer of a PaymentIntent cannot change once it is set.');
@@ -401,6 +416,16 @@ final class PaymentIntents implements Deadlines, Endpoints
     }
 
     /**
+     * What the application says about the order when it raises the authorisation. Follows the documentation.
+     *
+     * @return array{AmountDetails, array<string, mixed>|null, string|null}
+     */
+    public function orderAfter(PaymentIntent $payment, Parameters $params, int $amount): array
+    {
+        return [$payment->details->with($params, $amount, $payment->account), self::orderOf($params, $payment->paymentDetails), $this->calculation($params, $payment->taxCalculation, $payment->account)];
+    }
+
+    /**
      * What the application says about the order. A request changes only what it names.
      *
      * @link https://docs.stripe.com/payments/payment-line-items
@@ -425,7 +450,11 @@ final class PaymentIntents implements Deadlines, Endpoints
         if (! $params->has('hooks')) {
             return $before;
         }
-        $id = $params->nested('hooks', ['inputs'])->nested('inputs', ['tax'])->nested('tax', ['calculation'])->notEmpty('calculation') ?? throw StripeError::missingParameter('hooks[inputs][tax][calculation]');
+        $id = $params->nested('hooks', ['inputs'])->nested('inputs', ['tax'])->nested('tax', ['calculation'])->string('calculation') ?? throw StripeError::missingParameter('hooks[inputs][tax][calculation]');
+
+        if ($id === '') {
+            return null; // Checked in Stripe test mode on 2026-12-31.
+        }
 
         return $this->library->record('tax.calculation', $id, $account) === null ? throw StripeError::refusedValue("There is no tax calculation '{$id}'.", 'hooks[inputs][tax][calculation]') : $id;
     }
@@ -868,7 +897,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/payment_intents/retrieve */
     public function retrieve(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        Parameters::refuseAll($request);
+        Parameters::refuseAll($request->without('client_secret')); // Stripe ignores it with a secret key, even a wrong one. Checked in Stripe test mode on 2026-12-31.
 
         return new Response(200, $this->find($id, $request)->toArray($version));
     }
@@ -1154,6 +1183,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->setupFutureUsage = $isOffSession || $invoice->reason === 'manual' ? null : 'off_session'; // The customer is not there to agree to it.
         $payment->statementDescriptor = $invoice->statementDescriptor;
         $payment->invoice = $invoice;
+        $payment->paymentDetails = ['order_reference' => $invoice->id]; // Checked in Stripe test mode on 2026-12-31, on four API versions.
         $payment->terms = $invoice->connectTerms();
         $invoice->payment = $this->payments[$payment->id] = $payment;
         if ($earlier === null) {
@@ -1161,7 +1191,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $named = $invoice->paymentMethodTypes;
         if ($named !== null) {
-            $payment->types = new PaymentTypes($named, PaymentTypes::BY_SUBSCRIPTION, $invoice->bankTransfer === null ? [] : [PaymentTypes::CASH => $invoice->bankTransfer]);
+            $payment->types = new PaymentTypes(array_values(array_diff($named, [PaymentTypes::CUSTOM])), PaymentTypes::BY_SUBSCRIPTION, $invoice->bankTransfer === null ? [] : [PaymentTypes::CASH => $invoice->bankTransfer]);
         }
         $payment->types = $payment->types->withCardOfInvoice(IndianMandate::options($invoice->cardOptions ?? [], null, null));
         if ($card !== null) {
@@ -1755,9 +1785,13 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
     }
 
-    private function futureUsage(Parameters $params): ?string
+    private function futureUsage(Parameters $params, ?string $current): ?string
     {
-        return $params->oneOf('setup_future_usage', ['off_session', 'on_session']);
+        if ($params->isEmpty('setup_future_usage') && ! $params->isCreating()) {
+            return null; // Checked in Stripe test mode on 2026-12-31.
+        }
+
+        return $params->oneOf('setup_future_usage', ['off_session', 'on_session']) ?? $current;
     }
 
     /** Somebody has to be there to agree to later payments. Checked in Stripe test mode on 2026-12-30, also for the option of a card. */
@@ -1861,7 +1895,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $given = $params->string('payment_method');
         $data = null;
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['allow_redisplay', 'billing_details', 'card', 'metadata', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
+            $data = $params->nested('payment_method_data', ['allow_redisplay', 'billing_details', 'card', 'metadata', 'radar_options', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
             $data->required('type');
             $given = $given === null ? PaymentTypes::ofMethod($data, [PaymentTypes::CASH]) : throw StripeError::refusedValue('Send either payment_method or payment_method_data, not both.'); // Checked in Stripe test mode on 2026-12-30.
         }
@@ -1920,7 +1954,7 @@ final class PaymentIntents implements Deadlines, Endpoints
     private function ensureReady(PaymentIntent $payment, PaymentTypes $types, Parameters $params): void
     {
         $type = $this->typeIn($payment, $params);
-        $usage = $params->string('setup_future_usage') ?? $payment->setupFutureUsage;
+        $usage = $this->futureUsage($params, $payment->setupFutureUsage);
         $types->ensureSaves($usage);
         $isOffSession = $params->isOffSession();
         if ($type !== null) {

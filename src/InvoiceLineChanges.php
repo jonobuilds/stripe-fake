@@ -21,9 +21,15 @@ final readonly class InvoiceLineChanges implements Endpoints
 {
     private const PATH = '/v1/invoices/{id}';
 
-    private const UNSUPPORTED = ['tax_amounts'];
-
-    public function __construct(private Billing $billing, private InvoiceItems $items, private Library $library, private Events $events) {}
+    public function __construct(
+        private Billing $billing,
+        private InvoiceItems $items,
+        private Library $library,
+        private Events $events,
+        private Products $products,
+        private Catalogue $catalogue,
+        private TaxRates $taxRates,
+    ) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -44,13 +50,6 @@ final readonly class InvoiceLineChanges implements Endpoints
         $invoice = $this->draft($id, $request);
         $lines = $request->params['lines'] ?? [];
         $lines = array_map(fn (mixed $line): array => is_array($line) ? $line : [], is_array($lines) ? array_values($lines) : []);
-        foreach ($lines as $line) {
-            foreach (self::UNSUPPORTED as $name) {
-                if (isset($line[$name])) {
-                    throw UnsupportedRequest::detail($request->method, $request->path, "lines[{$name}]");
-                }
-            }
-        }
         $before = $this->events->snapshot($invoice);
         $this->events->without('invoice.updated', fn () => $changeAll($invoice, $lines, $request, $version));
         if (is_array($given['invoice_metadata'] ?? null)) {
@@ -70,12 +69,17 @@ final readonly class InvoiceLineChanges implements Endpoints
     {
         $old = array_column($invoice->lines(), 'id');
         try {
-            foreach (array_reverse($lines) as $line) {
-                $this->add($invoice, $line, $request, $version);
+            foreach (array_reverse($lines, preserve_keys: true) as $position => $line) {
+                $this->add($invoice, $line, $request, $version, "lines[{$position}]");
             }
         } catch (StripeError $refused) {
             foreach ($invoice->lines() as $line) {
-                if ($line->item instanceof InvoiceItem && ! in_array($line->id, $old, true)) {
+                if (! $line->item instanceof InvoiceItem || in_array($line->id, $old, true)) {
+                    continue;
+                }
+                if (in_array($line->item->id, array_column($lines, 'invoice_item'), true)) { // It waits again.
+                    $invoice->remove($line->item);
+                } else {
                     $this->billing->removeItem($line->item);
                 }
             }
@@ -84,31 +88,35 @@ final readonly class InvoiceLineChanges implements Endpoints
     }
 
     /**
-     * @param  Closure(Invoice, array<array-key, mixed>, RecordedRequest, ApiVersion): void  $change
+     * @param  Closure(Invoice, array<array-key, mixed>, RecordedRequest, ApiVersion, string, bool): void  $change  With the name of the line, and whether it is only tried.
      * @return Closure(Invoice, list<array<array-key, mixed>>, RecordedRequest, ApiVersion): void
      */
     private function inTurn(Closure $change): Closure
     {
         return function (Invoice $invoice, array $lines, RecordedRequest $request, ApiVersion $version) use ($change): void {
             /** @var list<array<array-key, mixed>> $lines */
-            foreach ($lines as $position => $line) {
-                try {
-                    $change($invoice, $line, $request, $version);
-                } catch (StripeError $refused) {
-                    // Stripe would leave the lines before it as they were, which the fake cannot.
-                    throw $position === 0 ? $refused : UnsupportedRequest::detail($request->method, $request->path, 'several lines when one of them is refused');
+            $names = array_column($lines, 'id');
+            if (count(array_unique($names, SORT_REGULAR)) < count($names)) {
+                throw StripeError::refusedValue('The request names a line of the invoice more than once.');
+            }
+            foreach ([true, false] as $isTrial) { // All of them or none, so each has to be possible first. Checked in Stripe test mode on 2026-12-31.
+                foreach ($lines as $position => $line) {
+                    $change($invoice, $line, $request, $version, "lines[{$position}]", $isTrial);
                 }
             }
         };
     }
 
     /** @param  array<array-key, mixed>  $line */
-    private function add(Invoice $invoice, array $line, RecordedRequest $request, ApiVersion $version): void
+    private function add(Invoice $invoice, array $line, RecordedRequest $request, ApiVersion $version, string $param): void
     {
         if (is_string($line['invoice_item'] ?? null)) {
             $item = $this->billing->item($line['invoice_item'], $request->account());
-            if ($item === null || $item->invoice !== null || $item->customer !== $invoice->customer->id) {
-                throw StripeError::rule("{$line['invoice_item']} is no pending invoice item of this customer.", 'lines[0][invoice_item]');
+            if ($item === null) {
+                throw StripeError::noSuch(400, 'invoice item', $line['invoice_item'], 'id');
+            }
+            if ($item->invoice !== null || $item->customer !== $invoice->customer->id) {
+                throw StripeError::rule("{$line['invoice_item']} is no pending invoice item of this customer.", "{$param}[invoice_item]");
             }
             $invoice->automaticTax?->ensureFits([$item], []);
             $invoice->add($item);
@@ -117,20 +125,147 @@ final readonly class InvoiceLineChanges implements Endpoints
             return;
         }
         $hasPrice = isset($line['price']) || isset($line['pricing']) || isset($line['price_data']);
-        $this->items->create($request->through('POST', '/v1/invoiceitems', ['customer' => $invoice->customer->id, 'invoice' => $invoice->id, ...($hasPrice ? [] : ['currency' => $invoice->currency]), ...$line]), $version);
+        $taxAmounts = $this->taxAmounts($invoice, $line, $request, $param) ?? [];
+        $this->withProduct($line, $request, $param, fn (array $line): Response => $this->items->create($request->through('POST', '/v1/invoiceitems', [
+            'customer' => $invoice->customer->id, 'invoice' => $invoice->id, ...($hasPrice ? [] : ['currency' => $invoice->currency]), ...$line,
+        ]), $version, $taxAmounts));
     }
 
     /** @param  array<array-key, mixed>  $line */
-    private function update(Invoice $invoice, array $line, RecordedRequest $request, ApiVersion $version): void
+    private function update(Invoice $invoice, array $line, RecordedRequest $request, ApiVersion $version, string $param, bool $isTrial = false): void
     {
-        $item = $this->itemOf($invoice, $line['id'] ?? null, $request);
-        $this->items->update($request->through('POST', "/v1/invoiceitems/{$item->id}", array_diff_key($line, ['id' => 1])), $item->id, $version);
+        $changed = $this->lineOf($invoice, $line['id'] ?? null, isInPath: $param === '');
+        $item = $changed->item;
+        if (! $item instanceof InvoiceItem) {
+            $this->updateOfSubscription($changed, $invoice, $line, $request, $param, $isTrial);
+
+            return;
+        }
+        $taxAmounts = $this->taxAmounts($invoice, $line, $request, $param);
+        $this->withProduct(array_diff_key($line, ['id' => 1]), $request, $param, fn (array $line): Response => $this->items->update(
+            $request->through('POST', "/v1/invoiceitems/{$item->id}", $line), $item->id, $version, $taxAmounts, $isTrial,
+        ), $isTrial);
     }
 
     /** @param  array<array-key, mixed>  $line */
-    private function remove(Invoice $invoice, array $line, RecordedRequest $request, ApiVersion $version): void
+    private function updateOfSubscription(InvoiceLine $changed, Invoice $invoice, array $line, RecordedRequest $request, string $param, bool $isTrial): void
     {
-        $item = $this->itemOf($invoice, $line['id'] ?? null, $request);
+        if (array_diff_key($line, array_flip(['id', 'discounts', 'expand', 'metadata', 'tax_amounts', 'tax_rates'])) !== []) {
+            throw StripeError::refusedValue('Only the tax_rates, tax_amounts, discounts and metadata of a line that comes from a subscription can change.');
+        }
+        $taxAmounts = $this->taxAmounts($invoice, $line, $request, $param);
+        $given = Parameters::of($request, array_diff_key($line, ['id' => 1, 'expand' => 1, 'tax_amounts' => 1]));
+        try {
+            $this->items->updateOfSubscription($changed, $invoice, $given, $taxAmounts, $isTrial);
+        } catch (StripeError $refused) {
+            throw self::within($param, $refused);
+        }
+    }
+
+    /** The error names the parameter as the request for the lines does. Checked in Stripe test mode on 2026-12-31. */
+    private static function within(string $param, StripeError $refused): StripeError
+    {
+        return $param === '' || $refused->isAbout('/^price_data$/') ? $refused : $refused->inside($param);
+    }
+
+    /**
+     * Makes the product that a line describes, which is archived from the start. No event tells of it. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/invoices/add_lines#invoice_add_lines-lines-price_data-product_data
+     *
+     * @param  array<array-key, mixed>  $line
+     * @param  Closure(array<array-key, mixed>): Response  $send  Given the line as an invoice item takes it.
+     */
+    private function withProduct(array $line, RecordedRequest $request, string $param, Closure $send, bool $isTrial = false): void
+    {
+        $change = function (array $line) use ($send, $param): void {
+            try {
+                $send($line);
+            } catch (StripeError $refused) {
+                throw self::within($param, $refused);
+            }
+        };
+        unset($line['tax_amounts']);
+        $data = is_array($line['price_data'] ?? null) ? $line['price_data'] : [];
+        if (! isset($data['product_data'])) {
+            $change($line);
+
+            return;
+        }
+        $name = $param === '' ? 'price_data' : "{$param}[price_data]";
+        if (isset($data['product'])) {
+            throw StripeError::refusedValue('A price takes product or product_data, not both.', "{$name}[product]");
+        }
+        $product = $this->products->make(
+            Parameters::of($request, [$name => $data])->nested($name, null)->nested('product_data', ['description', 'images', 'metadata', 'name', 'tax_code', 'tax_details', 'unit_label'])->notUnset(['tax_code']),
+            $request->account(),
+        );
+        $product->isActive = false;
+        $this->catalogue->add($product);
+        try {
+            $change(['price_data' => ['product' => $product->id] + array_diff_key($data, ['product_data' => 1])] + $line);
+            if ($isTrial) {
+                $this->catalogue->delete($product);
+            }
+        } catch (Exceptions\StripeFakeException|StripeError $refused) {
+            $this->catalogue->delete($product);
+            throw $refused;
+        }
+    }
+
+    /**
+     * Taxes that the request counted itself. Stripe takes them as they are, and keeps them when the amount changes. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/invoices/add_lines#invoice_add_lines-lines-tax_amounts
+     *
+     * @param  array<array-key, mixed>  $line
+     * @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}>|null Null when the line does not name them.
+     */
+    private function taxAmounts(Invoice $invoice, array $line, RecordedRequest $request, string $param): ?array
+    {
+        $given = $line['tax_amounts'] ?? null;
+        if (! is_array($given)) {
+            return $given === null ? null : [];
+        }
+        $param = $param === '' ? 'tax_amounts' : "{$param}[tax_amounts]";
+        if (is_array($line['tax_rates'] ?? null)) {
+            throw StripeError::refusedValue('A line takes tax_amounts or tax_rates, not both.', $param);
+        }
+        if ($invoice->automaticTax !== null) {
+            throw AutomaticTax::noOwnAmounts();
+        }
+        if ($invoice->taxRates !== []) {
+            throw StripeError::refusedValue('A line takes no tax_amounts when the invoice has default_tax_rates.');
+        }
+        $amounts = [];
+        foreach (array_values($given) as $place => $one) {
+            $one = is_array($one) ? $one : [];
+            $data = is_array($one['tax_rate_data'] ?? null) ? Library::named($one['tax_rate_data']) : [];
+            $percentage = is_numeric($data['percentage'] ?? null) ? (float) $data['percentage'] : 0.0;
+            if ($percentage < 0 || $percentage > 100) {
+                throw StripeError::refusedValue('A percentage is between 0 and 100.', "{$param}[{$place}][tax_rate_data][percentage]");
+            }
+            $amounts[] = [
+                'rate' => $this->taxRates->ofLine(['inclusive' => ($data['inclusive'] ?? null) === 'true', 'percentage' => $percentage] + $data, $request->account()),
+                'amount' => is_numeric($one['amount'] ?? null) ? (int) $one['amount'] : 0,
+                'taxable' => is_numeric($one['taxable_amount'] ?? null) ? (int) $one['taxable_amount'] : 0,
+                'reason' => is_string($one['taxability_reason'] ?? null) ? $one['taxability_reason'] : null,
+            ];
+        }
+
+        return $amounts;
+    }
+
+    /** @param  array<array-key, mixed>  $line */
+    private function remove(Invoice $invoice, array $line, RecordedRequest $request, ApiVersion $version, string $param, bool $isTrial): void
+    {
+        $item = $this->lineOf($invoice, $line['id'] ?? null)->item;
+        if (! $item instanceof InvoiceItem) {
+            throw StripeError::refusedValue('A line that comes from a subscription cannot be removed from its invoice.');
+        }
+        if ($isTrial) {
+            return;
+        }
         if (($line['behavior'] ?? null) === 'unassign') {
             $invoice->remove($item);
 
@@ -144,7 +279,7 @@ final readonly class InvoiceLineChanges implements Endpoints
     {
         Input::read($request, $version, 'POST '.self::PATH.'/lines/{id}');
         $invoice = $this->draft($id, $request);
-        $this->update($invoice, ['id' => $line, ...$request->params], $request, $version);
+        $this->update($invoice, ['id' => $line, ...$request->params], $request, $version, '');
         foreach ($invoice->lines() as $now) {
             if ($now->id === $line) {
                 return new Response(200, $now->toArray($invoice, $version, $invoice->sums()));
@@ -207,15 +342,15 @@ final readonly class InvoiceLineChanges implements Endpoints
         }
     }
 
-    private function itemOf(Invoice $invoice, mixed $line, RecordedRequest $request): InvoiceItem
+    private function lineOf(Invoice $invoice, mixed $line, bool $isInPath = false): InvoiceLine
     {
         foreach ($invoice->lines() as $one) {
             if ($one->id === $line) {
-                return $one->item instanceof InvoiceItem ? $one->item : throw UnsupportedRequest::detail($request->method, $request->path, 'a line that comes from a subscription');
+                return $one;
             }
         }
 
-        throw StripeError::noSuch(400, 'line item', is_string($line) ? $line : '', 'lines[0][id]');
+        throw StripeError::noSuch($isInPath ? 404 : 400, $isInPath ? 'line_item_id' : 'line_item', is_string($line) ? $line : '', $isInPath ? 'line_item_id' : null);
     }
 
     private function draft(string $id, RecordedRequest $request): Invoice

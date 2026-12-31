@@ -249,6 +249,25 @@ This page lists every endpoint that the fake can answer. Paths are below `/v1` u
 | `/v2/signals/account_activities` | Create, retrieve, delete | From stripe-php 24.0, like all of `/v2/signals`. |
 | `/v2/signals/account_evaluations`, `account_signals` | Create for evaluations, retrieve, list for signals |  |
 
+## Older paths {#older-paths}
+
+Stripe still answers some paths from before an object had one of its own. The fake does too, since 0.16.0:
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `/v1/charges/{id}/refund`, `refunds`, `dispute` | The same as `/v1/refunds` and `/v1/disputes` |  |
+| `/v1/customers/{id}/subscriptions` | The same as `/v1/subscriptions` | Also `discount` of a subscription. |
+| `/v1/balance/history` | The same as `/v1/balance_transactions` |  |
+| `/v1/accounts/{id}/bank_accounts` | The same as `external_accounts` |  |
+| `/v1/link_account_sessions`, `/v1/linked_accounts/{id}` | The same as `/v1/financial_connections` |  |
+| `/v1/sources` | The errors that Stripe gives | Stripe has ended the Sources API. |
+
+## Forwarding
+
+| Endpoint | What works | Notes |
+| --- | --- | --- |
+| `/v1/forwarding/requests` | Create, retrieve, list | Since 0.16.0. Your test says with [`forwardsRequests()`](/reference/api/setup#forwards-requests) what the other side answers. |
+
 ## Not supported
 
-These are not supported: forwarding, `/v1/sources` and every path below `/v2` that is not listed above.
+Every path that is not listed above is not supported, such as those of Capital.

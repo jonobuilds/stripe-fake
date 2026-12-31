@@ -25,4 +25,10 @@ final readonly class TopUpTimes
     {
         $this->topUps->fail($this->id, $code, BankFailures::message($code));
     }
+
+    /** The bank takes the money back after it came, such as for a debit that your bank account did not allow. Stripe sends topup.reversed. */
+    public function reverses(): void
+    {
+        $this->topUps->reverse($this->id);
+    }
 }

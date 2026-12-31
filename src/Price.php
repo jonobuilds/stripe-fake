@@ -52,7 +52,7 @@ final class Price
      * @param  array{maximum: int|null, minimum: int|null, preset: int|null}|null  $custom  What the customer can choose to pay.
      */
     public function __construct(
-        public readonly string $product,
+        public string $product,
         public readonly string $currency,
         public readonly ?string $amount,
         public readonly ?array $recurring,

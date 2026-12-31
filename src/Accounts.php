@@ -373,12 +373,12 @@ final class Accounts implements Deadlines, Endpoints
      */
     private function read(RecordedRequest $request, ApiVersion $version, string $endpoint): array
     {
-        $given = Input::read($request->without('external_account'), $version, $endpoint);
+        $given = Input::read($request->without('external_account')->without('bank_account'), $version, $endpoint);
         if (isset($given['bank_account'])) {
             throw UnsupportedRequest::detail($request->method, $request->path, 'the bank_account parameter');
         }
 
-        return [DetailTokens::spend($this->library, 'account', $given, $request), $request->params['external_account'] ?? null];
+        return [DetailTokens::spend($this->library, 'account', $given, $request), $request->params['external_account'] ?? $request->params['bank_account'] ?? null];
     }
 
     /** @param  array<string, mixed>  $given */

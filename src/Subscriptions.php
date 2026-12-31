@@ -145,7 +145,7 @@ final readonly class Subscriptions implements Endpoints
         $trialEnd = $this->trialEnd($params, $now, $this->reader->count($params, 'backdate_start_date') ?? $now);
         $mode ??= BillingMode::read($params, $version);
         $items = $this->reader->newItems($params, $customer, $now, $mode);
-        $trialEnd = $this->trialFromPlan($params, $items, $now) ?? $trialEnd;
+        $trialEnd = self::trialFromPlan($params, $items, $now) ?? $trialEnd;
         $currency = $items[0]->price->currency;
         foreach ($this->billing->running($customer->id) as $other) {
             if ($other->currency !== $currency) {
@@ -965,9 +965,9 @@ final readonly class Subscriptions implements Endpoints
      *
      * @param  non-empty-list<SubscriptionItem>  $items
      */
-    private function trialFromPlan(Parameters $params, array $items, int $now): ?int
+    public static function trialFromPlan(Parameters $params, array $items, int $now, string $name = 'trial_from_plan'): ?int
     {
-        if (! $params->boolean('trial_from_plan')) {
+        if (! $params->boolean($name)) {
             return null;
         }
         if ($params->has('trial_end') || $params->has('trial_period_days')) {
@@ -976,7 +976,7 @@ final readonly class Subscriptions implements Endpoints
         $days = $items[0]->price->trialDays ?? 0;
         foreach ($items as $item) {
             if (($item->price->trialDays ?? 0) !== $days) {
-                throw StripeError::refusedValue('The plans have trials of different lengths, so trial_from_plan does not say which one.', 'trial_from_plan');
+                throw StripeError::refusedValue('The plans have trials of different lengths, so trial_from_plan does not say which one.', $name);
             }
         }
 
@@ -1017,6 +1017,9 @@ final readonly class Subscriptions implements Endpoints
 
     private function readSettings(Subscription $subscription, Parameters $params): void
     {
+        if (isset($params->map('payment_settings')['default_mandate'])) {
+            throw StripeError::unknownParameter('payment_settings[default_mandate]'); // An invoice takes it. Checked in Stripe test mode on 2026-12-31.
+        }
         $settings = $params->nested('payment_settings', ['payment_method_options', 'payment_method_types', 'save_default_payment_method']);
         $save = $settings->string('save_default_payment_method');
         if ($save !== null && ! in_array($save, ['off', 'on_subscription'], true)) {
@@ -1066,13 +1069,17 @@ final readonly class Subscriptions implements Endpoints
      */
     public static function ensureTypes(array $types, bool $isSent, Parameters $settings, Parameters $params): void
     {
+        if ($types === [PaymentTypes::CUSTOM]) {
+            throw StripeError::refusedValue('An invoice that takes a custom payment method needs at least one other payment method type.', $settings->name('payment_method_types'), 'invoice_no_payment_method_types'); // Checked in Stripe test mode on 2026-12-31.
+        }
         foreach ($types as $place => $type) {
-            if ($type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || PaymentTypes::isDebit($type) || ($isSent && ($type === PaymentTypes::CASH || RedirectMethods::paysOnlySent($type)))) {
+            if ($type === PaymentTypes::CUSTOM || $type === PaymentTypes::LEGACY_DEBIT || $type === PaymentTypes::CARD || RedirectMethods::paysSubscriptions($type) || PaymentTypes::isDebit($type) || ($isSent && ($type === PaymentTypes::CASH || RedirectMethods::paysOnlySent($type)))) {
                 continue;
             }
             $name = $settings->name('payment_method_types');
 
             throw match (true) {
+                in_array($type, ['ach_credit_transfer', 'jp_credit_transfer', 'sepa_credit_transfer'], true) => StripeError::refusedValue("The payment method type {$type} is deprecated.", "{$name}[{$place}]"), // Checked in Stripe test mode on 2026-12-31.
                 $type === PaymentTypes::CASH, RedirectMethods::paysOnlySent($type) => StripeError::refusedValue("What is charged automatically cannot be paid by {$type}. Use collection_method=send_invoice.", $name),
                 ! RedirectMethods::isKnown($type) => $params->unsupported("payment_settings[payment_method_types][]={$type}"),
                 default => StripeError::refusedValue("The payment method type {$type} does not pay invoices.", "{$name}[{$place}]"),

@@ -63,7 +63,7 @@ final readonly class DefaultLists
                 $id = self::id($alias, $account);
                 $this->library->add(new Record(self::KIND, $id, $account, [
                     'alias' => $alias, 'created_by' => 'Stripe', 'item_type' => $type, 'metadata' => [], 'name' => "{$title} {$side} list",
-                    'list_items' => new Contents(fn (): array => $this->items($id, $account), "/v1/radar/value_list_items?value_list={$id}", hasTotal: false),
+                    'list_items' => new Contents(fn (): array => $this->items($id, $account), "/v1/radar/value_list_items?value_list={$id}"),
                 ]));
             }
         }

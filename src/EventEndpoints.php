@@ -104,7 +104,8 @@ final readonly class EventEndpoints implements Endpoints
                 throw StripeError::rule("types takes the full names of events, not {$type}.");
             }
         }
-        if (isset($given['delivery_success'])) {
+        $isNoneWaiting = $this->library->records('webhook_endpoint', $request->account()) === []; // Then nothing is left to deliver. Checked in Stripe test mode on 2026-12-31.
+        if (isset($given['delivery_success']) && ! $isNoneWaiting) {
             throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the delivery_success parameter, because the fake does not keep there how a delivery ended');
         }
         $all = [];
@@ -118,7 +119,7 @@ final readonly class EventEndpoints implements Endpoints
 
         return Page::inOrder(
             $all,
-            fn (object $event): bool => ($types === null || in_array($event->type ?? null, $types, true))
+            fn (object $event): bool => ($given['delivery_success'] ?? true) === true && ($types === null || in_array($event->type ?? null, $types, true))
                 && ($type === null || fnmatch($type, is_string($event->type ?? null) ? $event->type : ''))
                 && Lists::isWithin($given['created'] ?? null, $event->created ?? null),
             fn (object $event): array => Library::named((array) $event),

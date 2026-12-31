@@ -90,7 +90,7 @@ final readonly class Microdeposits implements Endpoints
     private function proof(array $given, RecordedRequest $request): ?string
     {
         if (isset($given['client_secret'])) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the client_secret parameter, which a browser sends,');
+            throw StripeError::unknownParameter('client_secret'); // Checked in Stripe test mode on 2026-12-31.
         }
         $amounts = $given['amounts'] ?? null;
         $code = $given['descriptor_code'] ?? null;

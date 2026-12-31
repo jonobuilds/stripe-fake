@@ -16,13 +16,13 @@ Asking for any other type fails with an explanation. You can [describe such an e
 | Refunds | `refund.*`: `created`, `updated`, `failed`, and `charge.refund.updated` |
 | Disputes and fraud | `charge.dispute.*`: `created`, `updated`, `closed`, `funds_withdrawn`, `funds_reinstated`. `radar.early_fraud_warning.*`, `review.opened`, `review.closed` |
 | Setups and cards | `setup_intent.*`: `created`, `succeeded`, `setup_failed`, `requires_action`, `canceled`. `payment_method.*`: `attached`, `updated`, `automatically_updated`, `detached`. `mandate.updated` |
-| Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.source.*`: `created`, `updated`, `deleted`. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
+| Customers | `customer.*`: `created`, `updated`, `deleted`. `customer.source.*`: `created`, `updated`, `deleted`, and `expiring` for a card. `customer.tax_id.*`, `customer.discount.*`, `customer_cash_balance_transaction.created`, `cash_balance.funds_available` |
 | Products | `product.*`, `price.*` and `plan.*`: `created`, `updated`, `deleted`. `coupon.*`, `promotion_code.*`, `tax_rate.*` |
 | Subscriptions | `customer.subscription.*`: `created`, `updated`, `deleted`, `paused`, `resumed`, `trial_will_end`, `pending_update_applied`, `pending_update_expired`. `subscription_schedule.*` |
 | Invoices | `invoice.*`: `upcoming`, `will_be_due`, `overdue`, `overpaid`, `created`, `finalized`, `finalization_failed`, `updated`, `deleted`, `sent`, `paid`, `payment_succeeded`, `payment_failed`, `payment_action_required`, `voided`, `marked_uncollectible`. `invoice_payment.paid`, `invoiceitem.*`, `credit_note.*`, `quote.*` |
 | Checkout | `checkout.session.*`: `completed`, `expired`, `async_payment_succeeded`, `async_payment_failed`. `payment_link.*`, `billing_portal.*` |
 | Use and rights | `billing.meter.*`, `billing.alert.triggered`, `billing.credit_grant.*`, `billing.credit_balance_transaction.created`, `entitlements.active_entitlement_summary.updated` |
-| Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `balance.available`, `balance_settings.updated`, `source.chargeable`. `topup.*`: `created`, `succeeded`, `failed`, `canceled` |
+| Accounts and money | `account.*`, `capability.updated`, `person.*`, `application_fee.*`, `transfer.*`, `payment.created`, `payout.*`, `balance.available`, `balance_settings.updated`, `source.chargeable`. `topup.*`: `created`, `succeeded`, `failed`, `canceled`, `reversed` |
 | Stripe Apps | `apps.install.*`: `created`, `updated`, `deleted`. Before 2026-09-30.endive they are called `app.install.*` |
 | Payments from AI agents | `shared_payment.granted_token.deactivated` |
 | Terminal | `terminal.reader.*`: `action_succeeded`, `action_failed`, `action_updated` |

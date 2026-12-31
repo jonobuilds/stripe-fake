@@ -69,7 +69,7 @@ final readonly class Mandates implements Endpoints
             $method = $this->vault->card($isRefused ? $setup->refusedMethod : $setup->paymentMethod);
             if ($setup->mandate !== null && $method !== null) {
                 $isPending = ! $isRefused && $setup->status !== 'succeeded' && RedirectMethods::isKnown($method->type());
-                $all[$setup->mandate] = $this->show($setup->mandate, $method, $setup->acceptance, $setup->types->wantedFor($method->type()), isPending: $isPending, isOver: $isRefused);
+                $all[$setup->mandate] = $this->show($setup->mandate, $method, $setup->acceptance, $setup->types->wantedFor($method->type()), isPending: $isPending, isOver: $isRefused, singleUse: $setup->singleUse);
             }
         }
 
@@ -80,8 +80,9 @@ final readonly class Mandates implements Endpoints
      * @param  array<string, mixed>|null  $acceptance
      * @param  array<string, mixed>  $wanted  The payment_method_options of its type.
      * @param  Charge|null  $charge  When the customer agreed to this payment only.
+     * @param  array{amount: int, currency: string}|null  $singleUse  The only payment that a setup is for.
      */
-    private function show(string $id, PaymentMethod $method, ?array $acceptance, array $wanted, ?Charge $charge = null, bool $isPending = false, bool $isOver = false): Record
+    private function show(string $id, PaymentMethod $method, ?array $acceptance, array $wanted, ?Charge $charge = null, bool $isPending = false, bool $isOver = false, ?array $singleUse = null): Record
     {
         $type = $method->type();
         $now = $this->vault->card($method->id);
@@ -90,14 +91,16 @@ final readonly class Mandates implements Endpoints
             $wanted = ['mandate_options' => ['amount' => $charge->payment->amount, 'amount_type' => 'fixed', 'payments_per_period' => 1]];
         }
 
+        $singleUse ??= $charge === null ? null : ['amount' => $charge->payment->amount, 'currency' => $charge->payment->currency];
+
         return new Record('mandate', $id, $method->account, [
             'customer_acceptance' => $acceptance ?? Mandate::accepted($charge->created ?? $method->created),
             'payment_method' => $method->id,
             'payment_method_details' => [$type => $this->details($id, $method, $acceptance === null, $wanted), 'type' => $type],
             'status' => $isPending || $type === PaymentTypes::CARD ? 'pending' : ($isOver ? 'inactive' : 'active'),
-            ...($charge === null
+            ...($singleUse === null
                 ? ['multi_use' => new stdClass, 'type' => 'multi_use']
-                : ['single_use' => ['amount' => $charge->payment->amount, 'currency' => $charge->payment->currency], 'type' => 'single_use']),
+                : ['single_use' => $singleUse, 'type' => 'single_use']),
         ]);
     }
 

@@ -394,3 +394,9 @@ it('counts the readers that installed an app', function () {
     expect($installed($ask("deploy_plans/{$plan}", [], 'get'))['applied'])->toBe(3)
         ->and($ask("device_deploy_groups/{$group}", [], 'get')->total_device_count)->toBe(3);
 })->skip(Version::isBefore('2026-12-16.endive'), 'Apps came later.');
+
+// Checked in Stripe test mode on 2026-12-31.
+it('shows a picture on a reader only when it is a file', function () {
+    expect(refusal(fn () => stripe()->terminal->configurations->create(['bbpos_wisepos_e' => ['splashscreen' => 'file_nope']])))
+        ->toBe([400, 'resource_missing', 'bbpos_wisepos_e[splashscreen]']);
+});

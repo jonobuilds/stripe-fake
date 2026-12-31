@@ -169,7 +169,7 @@ final readonly class CreditNotes implements Endpoints
         $before = $isPaid ? 0 : min($total, $invoice->rest());
         $this->ensureCovered($given, $total - $before);
         $off = $this->discounts($lines);
-        $taxes = $this->taxes($lines);
+        $taxes = $this->taxes($lines, $shipping === null ? [] : $invoice->sums()->taxes[Sums::SHIPPING] ?? []);
         $id = Id::make('cn');
 
         return new Record('credit_note', $id, $request->account(), [
@@ -197,7 +197,7 @@ final readonly class CreditNotes implements Endpoints
             'subtotal_excluding_tax' => $sums['subtotal'] - $sums['inside'],
             'tax_amounts' => InvoiceLine::taxAmounts($taxes),
             'total' => $total,
-            'total_excluding_tax' => $total - $sums['tax'],
+            'total_excluding_tax' => $total - $sums['tax'] - ($shipping['amount_tax'] ?? 0),
             'total_taxes' => InvoiceLine::taxes($taxes),
             'type' => match ($before) {
                 $total => 'pre_payment', 0 => 'post_payment', default => 'mixed'
@@ -224,16 +224,14 @@ final readonly class CreditNotes implements Endpoints
         if ($invoice->shippingRate?->id !== $id || $invoice->shippingCost === null) {
             throw StripeError::refusedValue("The invoice has no shipping by {$id}.", $param);
         }
-        if ($invoice->automaticTax !== null) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the shipping_cost parameter for an invoice with automatic tax');
-        }
         foreach ($this->library->records('credit_note', $request->account()) as $note) {
             if ($note->text('invoice') === $invoice->id && $note->text('status') !== 'void' && $note->map('shipping_cost') !== []) {
                 throw StripeError::refusedValue('Another credit note gives the shipping back already.', $param);
             }
         }
 
-        $part = fn (string $name): int => is_int($invoice->shippingCost[$name] ?? null) ? $invoice->shippingCost[$name] : 0;
+        $cost = $invoice->shippingWithTax();
+        $part = fn (string $name): int => is_int($cost[$name] ?? null) ? $cost[$name] : 0;
 
         return ['amount_subtotal' => $part('amount_subtotal'), 'amount_tax' => $part('amount_tax'), 'amount_total' => $part('amount_total'), 'shipping_rate' => $id];
     }
@@ -362,6 +360,54 @@ final readonly class CreditNotes implements Endpoints
     }
 
     /**
+     * Taxes that the request counted itself. A line of the invoice with tax_amounts needs them, and only an invoice with such a line takes them.
+     *
+     * Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/credit_notes/create#create_credit_note-lines-tax_amounts
+     *
+     * @param  array<array-key, mixed>  $line
+     * @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}>|null Null when the fake counts them.
+     */
+    private function taxAmounts(array $line, ?InvoiceLine $own, Invoice $invoice, string $param): ?array
+    {
+        $known = [];
+        foreach ($invoice->lines() as $one) {
+            $known[$one->id] = $one->countedTaxes();
+        }
+        $ofLine = $own === null ? [] : $known[$own->id] ?? [];
+        if (! array_key_exists('tax_amounts', $line)) {
+            return $ofLine === [] ? null : throw StripeError::refusedValue('The line of the invoice has tax_amounts, so its credit needs them too.', 'tax_amounts');
+        }
+        if (! is_array($line['tax_amounts'])) {
+            return [];
+        }
+        if (isset($line['tax_rates'])) {
+            throw StripeError::refusedValue('A line takes tax_amounts or tax_rates, not both.', "{$param}[tax_amounts]");
+        }
+        $amounts = [];
+        foreach (array_values($line['tax_amounts']) as $place => $given) {
+            $given = is_array($given) ? $given : [];
+            $id = is_string($given['tax_rate'] ?? null) ? $given['tax_rate'] : '';
+            $rate = $this->library->record('tax_rate', $id, $invoice->account) ?? throw StripeError::noSuch(400, 'tax rate', $id, "{$param}[tax_amounts][{$place}][tax_rate]");
+            $amounts[] = ['rate' => $rate, 'amount' => is_int($given['amount'] ?? null) ? $given['amount'] : 0, 'taxable' => is_int($given['taxable_amount'] ?? null) ? $given['taxable_amount'] : 0, 'reason' => null];
+        }
+        if (array_filter($known) === []) {
+            throw StripeError::refusedValue('Only the credit of an invoice with tax_amounts takes them.', 'tax_amounts');
+        }
+        foreach ($amounts as ['rate' => $rate]) {
+            if (! $rate->is(TaxRates::OF_LINES)) {
+                throw StripeError::refusedValue("tax_amounts takes the tax rates that Stripe made for the invoice, not {$rate->id}.", 'tax_amounts');
+            }
+        }
+        if ($own !== null && array_sum(array_column($amounts, 'amount')) > array_sum(array_column($ofLine, 'amount'))) {
+            throw StripeError::refusedValue('The tax is more than that of the line of the invoice.', 'tax_amounts');
+        }
+
+        return $amounts;
+    }
+
+    /**
      * @param  array<string, mixed>  $given
      * @return list<Record>
      */
@@ -373,11 +419,8 @@ final readonly class CreditNotes implements Endpoints
         foreach (is_array($given['lines'] ?? null) ? array_values($given['lines']) : [] as $place => $line) {
             $line = is_array($line) ? $line : [];
             $param = "lines[{$place}]";
-            if (isset($line['tax_amounts'])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "{$param}[tax_amounts]");
-            }
-            if ($invoice->automaticTax !== null && isset($line['tax_rates'])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "{$param}[tax_rates] for an invoice with automatic tax");
+            if (isset($line['tax_rates']) && ($line['type'] ?? '') === 'invoice_line_item') { // Checked in Stripe test mode on 2026-12-31.
+                throw StripeError::refusedValue('A line of the invoice is credited with its own taxes, so it takes no tax_rates.', "{$param}[invoice_line_item]");
             }
             if ($invoice->automaticTax !== null && ($line['type'] ?? '') !== 'invoice_line_item') { // Checked in Stripe test mode on 2026-12-29.
                 throw StripeError::refusedValue('An invoice with automatic tax takes no custom lines on its credit notes. Credit its own lines.');
@@ -422,6 +465,7 @@ final readonly class CreditNotes implements Endpoints
             }
             $credited = array_sum(array_column($credits, 'amount'));
             $taxes = Sums::taxesOn($amount - array_sum(array_column($off, 'amount')) - $credited, $rates ?? [], $own === null || ($sums->taxes[$own->id][0]['reason'] ?? null) === null ? null : array_map(fn (array $tax): string => (string) $tax['reason'], $sums->taxes[$own->id]));
+            $taxes = $this->taxAmounts($line, $own, $invoice, $param) ?? $taxes;
             $inside = array_sum(array_map(fn (array $tax): int => $tax['rate']->is('inclusive') ? $tax['amount'] : 0, $taxes));
             $lines[] = new Record('credit_note_line_item', Id::make($prefix), $request->account(), [
                 'amount' => $amount,
@@ -496,13 +540,14 @@ final readonly class CreditNotes implements Endpoints
 
     /**
      * @param  list<Record>  $lines
+     * @param  list<array{rate: Record, amount: int, taxable: int, reason: string|null}>  $more  Those on the shipping.
      * @return list<array{rate: Record, amount: int, taxable: int, reason: string|null}>
      */
-    private function taxes(array $lines): array
+    private function taxes(array $lines, array $more): array
     {
         $sums = [];
-        foreach ($lines as $line) {
-            foreach ($line->map('fake_taxes') as $tax) {
+        foreach ([...array_map(fn (Record $line): array => $line->map('fake_taxes'), $lines), $more] as $taxes) {
+            foreach ($taxes as $tax) {
                 if (is_array($tax) && ($tax['rate'] ?? null) instanceof Record && is_int($tax['amount'] ?? null) && is_int($tax['taxable'] ?? null)) {
                     $id = $tax['rate']->id;
                     $sums[$id] = ['rate' => $tax['rate'], 'amount' => ($sums[$id]['amount'] ?? 0) + $tax['amount'], 'taxable' => ($sums[$id]['taxable'] ?? 0) + $tax['taxable'], 'reason' => is_string($tax['reason'] ?? null) ? $tax['reason'] : null];

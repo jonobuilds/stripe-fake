@@ -274,9 +274,11 @@ final readonly class InvoiceDetails
      */
     private function rendering(Parameters $params, ?array $current, ?string $account): array
     {
-        $params->notEmpty('rendering');
+        if ($params->isEmpty('rendering')) {
+            throw StripeError::emptyParameter('rendering');
+        }
         $given = $params->nested('rendering', ['amount_tax_display', 'pdf', 'template', 'template_version']);
-        $rendering = $current ?? ['amount_tax_display' => null, 'pdf' => null, 'template' => null, 'template_version' => null];
+        $rendering = $current ?? ['amount_tax_display' => null, 'pdf' => ['page_size' => 'auto'], 'template' => null, 'template_version' => null];
         if ($given->has('amount_tax_display')) {
             $rendering['amount_tax_display'] = self::taxDisplay($given);
         }

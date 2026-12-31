@@ -111,11 +111,11 @@ it('refuses to install when stripe-php already holds a live key', function () {
 it('names an unexpected endpoint and explains how to register a response', function () {
     StripeFake::install();
 
-    $error = thrownBy(fn () => stripe()->sources->create(['type' => 'ideal']));
+    $error = thrownBy(fn () => stripe()->request('post', '/v1/capital/financing_offers', ['amount' => 1], []));
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
         ->and($error)->not->toBeInstanceOf(ApiErrorException::class)
-        ->and($error->getMessage())->toContain('POST /v1/sources')->toContain("respondTo('POST', '/v1/sources'");
+        ->and($error->getMessage())->toContain('POST /v1/capital/financing_offers')->toContain("respondTo('POST', '/v1/capital/financing_offers'");
 
     expect(StripeFake::finish())->toBe([$error->getMessage()]);
 });
@@ -157,7 +157,7 @@ it('refuses what it does not model yet instead of ignoring it', function (array 
         ->and($error->getMessage())->toContain($named)
         ->and(StripeFake::finish())->toHaveCount(1);
 })->with([
-    'a parameter' => [['radar_options' => ['session' => 'rse_1']], [], 'radar_options'],
+    'a parameter' => [['confirm' => true, 'payment_method' => 'pm_card_visa', 'return_url' => 'https://shop.test', 'payment_method_options' => ['card' => ['request_incremental_authorization' => 'if_available']]], [], 'request_incremental_authorization'],
     'a nested parameter' => [['automatic_payment_methods' => ['enabled' => true, 'colour' => 'red']], [], 'automatic_payment_methods[colour]'],
     'another API version' => [[], ['stripe_version' => '2022-11-15'], '2022-11-15'],
 ]);
@@ -166,10 +166,10 @@ it('refuses parameters on a lookup instead of ignoring them', function () {
     StripeFake::install();
     $id = stripe()->paymentIntents->create(['amount' => 500, 'currency' => 'gbp'])->id;
 
-    $error = thrownBy(fn () => stripe()->paymentIntents->retrieve($id, ['client_secret' => 'x']));
+    $error = thrownBy(fn () => stripe()->paymentIntents->retrieve($id, ['colour' => 'red']));
 
     expect($error)->toBeInstanceOf(UnsupportedRequest::class)
-        ->and($error->getMessage())->toContain('client_secret')
+        ->and($error->getMessage())->toContain('colour')
         ->and(StripeFake::finish())->toHaveCount(1);
 });
 

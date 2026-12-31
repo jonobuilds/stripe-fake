@@ -30,13 +30,13 @@ final class Checkout implements Deadlines, Endpoints
 
     /** Parameters that are no field of a session. */
     private const HANDLED = [
-        'customer_update', 'discounts', 'excluded_payment_method_types', 'line_items', 'payment_intent_data', 'payment_method_configuration', 'payment_method_options', 'setup_intent_data', 'shipping_options', 'subscription_data',
+        'customer_update', 'discounts', 'excluded_payment_method_types', 'line_items', 'payment_intent_data', 'payment_method_configuration', 'payment_method_data', 'payment_method_options', 'setup_intent_data', 'shipping_options', 'subscription_data',
     ];
 
     /** What the fake can pass on to the payment, the subscription and the setup. */
     private const PASSED_ON = [
         'payment_intent_data' => ['application_fee_amount', 'capture_method', 'description', 'metadata', 'on_behalf_of', 'receipt_email', 'setup_future_usage', 'shipping', 'statement_descriptor', 'statement_descriptor_suffix', 'transfer_data', 'transfer_group'],
-        'subscription_data' => ['application_fee_percent', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_mode', 'default_tax_rates', 'description', 'invoice_settings', 'metadata', 'on_behalf_of', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
+        'subscription_data' => ['application_fee_percent', 'billing_cycle_anchor', 'billing_cycle_anchor_config', 'billing_mode', 'default_tax_rates', 'description', 'invoice_settings', 'metadata', 'on_behalf_of', 'pending_invoice_item_interval', 'proration_behavior', 'transfer_data', 'trial_end', 'trial_period_days', 'trial_settings'],
         'setup_intent_data' => ['description', 'metadata', 'on_behalf_of'],
     ];
 
@@ -139,6 +139,12 @@ final class Checkout implements Deadlines, Endpoints
         $this->dates->ensurePossible($basket, $plan, $known?->now() ?? Clock::now());
         CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);
         $basket = $this->dates->shorten($basket, $plan, $known?->now() ?? Clock::now(), $request->account(), $billing, $version);
+        $every = is_array($plan['pending_invoice_item_interval'] ?? null) ? $plan['pending_invoice_item_interval'] : [];
+        $plans = $basket->plans();
+        if (is_string($every['interval'] ?? null) && $plans !== []) { // Checked in Stripe test mode on 2026-12-31.
+            $days = (is_int($every['interval_count'] ?? null) ? $every['interval_count'] : 1) * (SubscriptionTerms::DAYS[$every['interval']] ?? 1);
+            SubscriptionTerms::ensureOften($days, $plans, 'interval_count', 'subscription_data[pending_invoice_item_interval]');
+        }
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency(), isReused: isset($own['payment_link']));
         $tax = $this->automaticTax($given, $request, $basket, $shipping, $known);
         if ($mode === 'subscription') {
@@ -166,6 +172,9 @@ final class Checkout implements Deadlines, Endpoints
         $id = 'cs_test_'.bin2hex(random_bytes(29));
         $session = new Record('checkout.session', $id, $request->account(), [
             ...$this->values($cart, $id, $known),
+            // Checked in Stripe test mode on 2026-12-31, in three accounts.
+            'adaptive_pricing' => $given['adaptive_pricing'] ?? ['enabled' => ($given['mode'] ?? null) !== 'setup'],
+            'managed_payments' => ['enabled' => false],
             ...$own,
             'shipping_options' => self::shippingOptions($shipping, $basket->currency()),
             'setup_intent' => $setup,
@@ -1005,7 +1014,8 @@ final class Checkout implements Deadlines, Endpoints
             [$card->expiryMonth, $card->expiryYear] = $typed;
         }
         $card->billingDetails = RedirectMethods::details($card->type(), $billing);
-        $card->allowRedisplay = $session->text('mode') === 'setup' ? 'always' : 'limited'; // Checked in Stripe test mode on 2026-12-30.
+        $wanted = $this->carts[$session->id]->data('payment_method_data')['allow_redisplay'] ?? null;
+        $card->allowRedisplay = is_string($wanted) ? $wanted : ($session->text('mode') === 'setup' ? 'always' : 'limited'); // Checked in Stripe test mode on 2026-12-30.
         $card->bank = $card->type() === 'fpx' ? 'maybank2u' : null;
 
         return $card;
@@ -1257,6 +1267,10 @@ final class Checkout implements Deadlines, Endpoints
         $subscription->defaultPaymentMethod = $card?->id;
         $subscription->shared = $this->sharedRevenue($data, $session->account);
         $subscription->keepsCard = true;
+        $every = is_array($data['pending_invoice_item_interval'] ?? null) ? $data['pending_invoice_item_interval'] : [];
+        if (is_string($every['interval'] ?? null)) {
+            $subscription->billItemsEvery(['interval' => $every['interval'], 'interval_count' => is_int($every['interval_count'] ?? null) ? $every['interval_count'] : 1]);
+        }
         $subscription->cardOptions = array_intersect_key($cart->methods->types->wantedFor(PaymentTypes::CARD), ['request_three_d_secure' => 1]) ?: null;
         $subscription->taxRates = $cart->basket->rates;
         $subscription->automaticTax = $cart->basket->automaticTax;

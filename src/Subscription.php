@@ -1010,6 +1010,7 @@ final class Subscription
                 'object' => 'list',
                 'data' => array_map(fn (SubscriptionItem $item): array => $item->toArray($this, $version), $this->items),
                 'has_more' => false,
+                'total_count' => count($this->items), // Its specification does not have it. Checked in Stripe test mode on 2026-12-31.
                 'url' => "/v1/subscription_items?subscription={$this->id}",
             ],
             'latest_invoice' => $this->latestInvoice?->id,

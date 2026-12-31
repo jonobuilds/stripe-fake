@@ -171,6 +171,23 @@ When Stripe cannot tell where the customer is:
 
 In a subscription schedule, `default_settings[automatic_tax]` applies to every phase that does not have its own `automatic_tax`. When a phase begins, automatic tax is switched on or off for the subscription. Stripe checks the prices of all phases, and where the customer is, when you create the schedule, and so does the fake.
 
+### Taxes that you count yourself <Badge type="info" text="Since 0.16.0" /> {#your-own-taxes}
+
+When your application counts the tax, for example with another tax service, the lines of a draft take it as `tax_amounts`. The invoice shows exactly these amounts:
+
+```php
+$client->invoices->updateLines($invoice->id, ['lines' => [[
+    'id' => $invoice->lines->data[0]->id,
+    'tax_amounts' => [[
+        'amount' => 200,
+        'taxable_amount' => 1000,
+        'tax_rate_data' => ['display_name' => 'VAT', 'percentage' => 20, 'inclusive' => false],
+    ]],
+]]]);
+```
+
+As at Stripe, they do not go together with `tax_rates`, automatic tax or `default_tax_rates`. The line of a subscription takes them too, and the subscription stays as it is.
+
 ### Prices
 
 A price needs a `tax_behavior`, unless your tax settings have a default.

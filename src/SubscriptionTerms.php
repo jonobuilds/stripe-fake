@@ -20,6 +20,9 @@ final readonly class SubscriptionTerms
 
     public const CONFIG = ['day_of_month' => [1, 31], 'hour' => [0, 23], 'minute' => [0, 59], 'month' => [1, 12], 'second' => [0, 59]];
 
+    /** As Stripe counts them here. */
+    public const DAYS = ['day' => 1, 'month' => 30, 'week' => 7, 'year' => 360];
+
     public function __construct(private PlanReader $reader, private Accounts $accounts) {}
 
     /**
@@ -202,17 +205,26 @@ final readonly class SubscriptionTerms
             $given->required('interval');
             $interval = (string) $given->choice('interval', ['day', 'month', 'week', 'year']);
             $count = $this->reader->count($given, 'interval_count') ?? 1;
-            $days = $count * ['day' => 1, 'month' => 30, 'week' => 7, 'year' => 360][$interval];
+            $days = $count * self::DAYS[$interval];
             if ($count < 1) {
                 throw StripeError::outOfRange($given->name('interval_count'), 1, 365);
             }
-            if ($days > 365) {
-                throw StripeError::refusedValue('What waits is billed at least once a year.', $given->name('interval_count'));
-            }
-            if ($days >= Subscription::shortestOf($subscription->items)->price->days()) {
-                throw StripeError::billingRule('pending_invoice_item_interval has to be shorter than the interval of the subscription.');
-            }
+            self::ensureOften($days, $subscription->items, $given->name('interval_count'), null);
             $subscription->billItemsEvery(['interval' => $interval, 'interval_count' => $count]);
+        }
+    }
+
+    /**
+     * @param  int  $days  Between two invoices for what waits.
+     * @param  non-empty-list<SubscriptionItem>  $items
+     */
+    public static function ensureOften(int $days, array $items, string $count, ?string $param): void
+    {
+        if ($days > 365) {
+            throw StripeError::refusedValue('What waits is billed at least once a year.', $count);
+        }
+        if ($days >= Subscription::shortestOf($items)->price->days()) {
+            throw StripeError::billingRule('pending_invoice_item_interval has to be shorter than the interval of the subscription.', $param);
         }
     }
 

@@ -62,6 +62,8 @@ final class StripeFake
         private readonly Payouts $payouts,
         private readonly AutomaticPayouts $automaticPayouts,
         private readonly TopUps $topUps,
+        private readonly TaxIds $taxIds,
+        private readonly Library $library,
         private readonly ThreeDSecureAuthentications $authentications,
         private readonly SharedPaymentTokens $sharedTokens,
         private readonly Disputes $disputes,
@@ -90,6 +92,7 @@ final class StripeFake
         private readonly Reports $reports,
         private readonly Files $files,
         private readonly PaymentRecords $paymentRecords,
+        private readonly Forwarding $forwarding,
         private readonly Outbox $outbox,
         private readonly EventDestinations $eventDestinations,
         private readonly Pages $pages,
@@ -160,9 +163,9 @@ final class StripeFake
     {
         $events = new Events($addresses);
         $thinEvents = new ThinEvents($events);
-        $vault = new Vault($events);
-        $billing = new Billing($vault, $events);
         $library = new Library;
+        $vault = new Vault($events, $library);
+        $billing = new Billing($vault, $events);
         $events->olderVersions = new OlderVersions($library);
         $balance = new Balance($library, $events);
         $files = new Files($library, $events);
@@ -176,7 +179,7 @@ final class StripeFake
         $payouts = new Payouts($library, $events, $balance, $treasury, $flows);
         $automaticPayouts = new AutomaticPayouts($library, $balance, $payouts);
         $authentications = new ThreeDSecureAuthentications($library, $events, $vault);
-        $topUps = new TopUps($library, $events, $balance, $treasury, $flows);
+        $topUps = new TopUps($library, $events, $balance, $treasury, $flows, $vault);
         $issuedMoney = new IssuedMoney($library, $balance, $treasury, $flows);
         $tokens = new ConfirmationTokens($library, $vault);
         $cash = new CashBalances($library, $vault, $events);
@@ -200,6 +203,7 @@ final class StripeFake
         };
         $library->shelve('subscription_item_change', $revenue->all(...));
         $library->shelve('billing.meter_hour', $meters->hours(...));
+        $products = new Products($catalogue, $events);
         $tax = new Tax($library, $events, $vault, $catalogue);
         $taxIds = new TaxIds($library, $vault, $events);
         $discounts = new Discounts($library, $events);
@@ -213,6 +217,7 @@ final class StripeFake
         $library->shelve('mandate', $mandates->all(...));
         $library->shelve('tax_code', fn (): array => TaxCodes::all());
         $library->shelve('customer', $vault->customers(...));
+        $library->shelve('customer_balance_transaction', fn (?string $account): array => array_merge(...array_values(array_map(fn (Customer $customer): array => $customer->balanceTransactions, $vault->customers($account)))));
         $library->shelve('discount', $discounts->all(...));
         $library->shelve('invoice', $billing->invoices(...));
         $library->shelve('invoice_payment', $billing->invoicePayments(...));
@@ -235,7 +240,8 @@ final class StripeFake
         $pauses = new Pauses($vault, $catalogue, $periods, $billing, $paymentIntents, $setupIntents, $events, $planChanges, $discounts);
         $shippingRates = new ShippingRates($library, $events);
         $details = new InvoiceDetails($library, $accounts, $billing, $shippingRates);
-        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates, $details, $library, new BillingSchedules($catalogue, $planReader));
+        $billAhead = new BillingSchedules($catalogue, $planReader);
+        $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates, $details, $library, $billAhead);
         $inside = new Inside;
         $taxAssociations = new TaxAssociations($library, $inside, $tax);
         $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing, $taxAssociations): void {
@@ -311,22 +317,22 @@ final class StripeFake
             new ValueLists($library, $events, $defaultLists),
             $radar,
             $rateList,
-            new Plans($catalogue, $events),
+            new Plans($catalogue, $events, $products),
             new UsageRecords($library, $billing, $usage),
             $meters,
             new MeterEvents($meters, $library),
             new TestClocks($library, $events, $vault, $billing, $timePassing),
             new PaymentMethods($vault, $events, $billing, $connections),
             $setupIntents,
-            new Products($catalogue, $events),
-            new Prices($catalogue, $events),
+            $products,
+            new Prices($catalogue, $events, $products),
             new TrialOffers($library, $catalogue, $events),
             new FeedbackOptions($library, $events),
             $subscriptions,
             new SubscriptionItems($billing, $planReader, $planChanges, $discounts),
             $invoices,
             $invoiceItems,
-            new InvoiceLineChanges($billing, $invoiceItems, $library, $events),
+            new InvoiceLineChanges($billing, $invoiceItems, $library, $events, $products, $catalogue, $taxRates),
             $credits,
             $entitlements,
             $cash,
@@ -344,7 +350,7 @@ final class StripeFake
             new CountrySpecs,
             $paymentRecords,
             new Settings($library, $events, $offers),
-            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $invoiceItems, $details, $accounts, $events),
+            new Previews($vault, $catalogue, $billing, $planReader, $planChanges, $periods, $discounts, $taxRates, $terms, $library, $schedules, $subscriptions, $pauses, $delays, $invoiceItems, $details, $accounts, $billAhead, $events),
             new CustomerBalanceTransactions($vault, $events),
             $balance,
             $accounts,
@@ -356,9 +362,11 @@ final class StripeFake
             $topUps,
             $authentications,
             $disputes,
-            new Charges($library, $events, $defaultLists),
+            new Charges($library, $events, $defaultLists, $vault),
             new InvoicePayments($library),
             new Coupons($library, $events),
+            $forwarding = new Forwarding($library, $events, $vault),
+            $older = new OlderPaths($library, $vault, $billing, $disputes, $refunds),
             new DiscountEndpoints($vault, $billing, $discounts, $events),
             $checkout,
             $paymentLinks,
@@ -371,7 +379,7 @@ final class StripeFake
             new Search($library, $searchIndex = new SearchIndex($library, $events, $delays, array_keys(Search::FIELDS))),
         ];
         $inside->use($endpoints);
-        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts]);
+        $calendar->watch([$timePassing, $invoices, $checkout, $paymentIntents, new DebitTimes($paymentIntents, $events, $checkout), new RevokedMandates($vault, $events), new ExpiringSources($vault, $events), $refunds, $sharedTokens, $quotes, $disputes, $balance, $payouts, $automaticPayouts, $topUps, $issuing, $issuedPurchases, $connections, $reports, $flows, $credits, $payoutIntents, $outboundPayments, $inboundTransfers, $claimableSandboxes, $eventDestinations, $accounts]);
         $calendar->beforeEachStep($searchIndex->keep(...));
         $client = new FakeHttpClient(
             $endpoints,
@@ -382,6 +390,7 @@ final class StripeFake
             $oauth,
             $addresses,
         );
+        $client->older = $older;
         $client->customers = $coreAccounts->customers = new AccountCustomers($library, $vault, $events, $customers, $tax, $coreAccounts);
 
         return new self(
@@ -402,6 +411,8 @@ final class StripeFake
             $payouts,
             $automaticPayouts,
             $topUps,
+            $taxIds,
+            $library,
             $authentications,
             $sharedTokens,
             $disputes,
@@ -430,6 +441,7 @@ final class StripeFake
             $reports,
             $files,
             $paymentRecords,
+            $forwarding,
             new Outbox($library, $events, $thinEvents),
             $eventDestinations,
             new Pages($library, $billing, $checkout, $paymentLinks, $paymentIntents, $setupIntents, $events, $inside, new Onboarding($library, $accounts, $coreAccounts, $inside, $events), $accounts, $exchangeRates, $mandates, $authentications),
@@ -1214,6 +1226,16 @@ final class StripeFake
     }
 
     /**
+     * The ID that stripe.createRadarSession() gives an application in the browser, for radar_options[session]. Stripe refuses any other.
+     *
+     * @link https://docs.stripe.com/radar/radar-session
+     */
+    public function radarSession(?string $account = null): string
+    {
+        return $this->radar->startSession($account);
+    }
+
+    /**
      * What Radar knows about the payments from now on, and the fake cannot, such as the risk score or the country of the IP address. The next
      * call replaces it, and an empty one takes it back.
      *
@@ -1592,6 +1614,20 @@ final class StripeFake
     }
 
     /**
+     * Your account may forward requests with a card in them to another payment processor, and this is what that one answers. No request leaves
+     * the test. Without this the fake refuses to forward, as Stripe does until you ask for access.
+     *
+     * @param  string  $url  Where the request goes.
+     * @param  array<string, string>  $headers  Of the answer, by name.
+     *
+     * @link https://docs.stripe.com/payments/forwarding
+     */
+    public function forwardsRequests(string $url, string $body = '{}', int $status = 200, array $headers = []): void
+    {
+        $this->forwarding->answer($url, $body, $status, $headers);
+    }
+
+    /**
      * These payment methods are not switched on in your account. From now on payments, setups, subscriptions and Checkout refuse them. The fake
      * takes every other one that it knows.
      *
@@ -1913,6 +1949,21 @@ final class StripeFake
         return $this->lastEvent('payment_method.automatically_updated');
     }
 
+    /**
+     * What the government answers when Stripe asks it about a tax ID from Australia, the EU or the United Kingdom. Stripe sends customer.tax_id.updated for that of a customer.
+     *
+     * @link https://docs.stripe.com/billing/customer/tax-ids#validation
+     *
+     * @param  string  $status  verified, unverified, unavailable or pending.
+     * @param  string|null  $name  The name that the government has for it.
+     * @param  string|null  $address  The address that the government has for it.
+     */
+    public function verifyTaxId(string $id, string $status = 'verified', ?string $name = null, ?string $address = null): void
+    {
+        $this->catchUp();
+        $this->taxIds->verify($id, $status, $name, $address);
+    }
+
     /** @return list<WebhookEvent> Every event so far, in order. Stripe does not promise to deliver them in order. */
     public function events(): array
     {
@@ -1924,11 +1975,15 @@ final class StripeFake
     /**
      * An event that the fake does not build, with the object that you describe.
      *
-     * @param  array<array-key, mixed>  $object
+     * @param  array<array-key, mixed>|string  $object  Or the ID of one that the fake has, which the event then shows as it is now.
      * @param  string|null  $account  A connected account. Your own account when null.
      */
-    public function customEvent(string $type, array $object, ?string $account = null): WebhookEvent
+    public function customEvent(string $type, array|string $object, ?string $account = null): WebhookEvent
     {
+        if (is_string($object)) {
+            $object = $this->library->any($object, $account) ?? throw new StripeFakeException("There is no object with the ID {$object} on this account in this test.");
+        }
+
         return $this->events->custom($type, $object, $account);
     }
 

@@ -13,16 +13,20 @@ namespace JonoBuilds\StripeFake;
  */
 final readonly class ConnectTerms
 {
+    private const TEXTS = ['description', 'metadata', 'payment_data'];
+
     /**
      * @param  int|null  $fee  application_fee_amount
      * @param  string|null  $destination  The account that gets the money.
      * @param  int|null  $amount  What it gets. Everything when null.
+     * @param  array<string, mixed>  $texts  What the transfer and the payment of that account say.
      */
     public function __construct(
         public ?int $fee = null,
         public ?string $onBehalfOf = null,
         public ?string $destination = null,
         public ?int $amount = null,
+        public array $texts = [],
     ) {}
 
     /**
@@ -31,18 +35,19 @@ final readonly class ConnectTerms
      */
     public static function read(Parameters $params, Accounts $accounts, ?string $account, self $current = new self): self
     {
-        $given = $params->nested('transfer_data', ['amount', 'destination']);
+        $isCleared = $params->has('transfer_data') && $params->isEmpty('transfer_data');
+        $given = $params->clearable('transfer_data', ['amount', 'destination', ...self::TEXTS]);
         $number = fn (Parameters $of, string $name, ?int $value): ?int => match (true) {
             ! $of->has($name) => $value,
             $of->isEmpty($name) => null,
             default => (int) self::amount($of, $name),
         };
-        $isCleared = $params->has('transfer_data') && $params->isEmpty('transfer_data');
         $terms = new self(
             $number($params, 'application_fee_amount', $current->fee),
             $params->has('on_behalf_of') ? ($params->isEmpty('on_behalf_of') ? null : $params->string('on_behalf_of')) : $current->onBehalfOf,
             $isCleared ? null : $given->string('destination') ?? $current->destination,
             $isCleared ? null : $number($given, 'amount', $current->amount),
+            $isCleared ? [] : self::texts($params, $current->texts),
         );
         if ($terms->destination !== null && $terms->destination !== $current->destination) {
             $accounts->ensureExists($terms->destination, 'destination', $given->name('destination'));
@@ -69,6 +74,42 @@ final readonly class ConnectTerms
     }
 
     /**
+     * The descriptions and the metadata after a request, which changes only what it names. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  array<string, mixed>  $current
+     * @return array<string, mixed>
+     */
+    private static function texts(Parameters $params, array $current): array
+    {
+        if ($params->nested('transfer_data', null)->given(...self::TEXTS) === []) {
+            return $current;
+        }
+        $types = Specification::parameters('POST /v1/payment_intents', $params->version())['transfer_data'] ?? null;
+        $given = $params->typed('transfer_data', is_array($types) ? array_diff_key($types, ['!' => 1]) : null) ?? [];
+
+        return self::merged($current, array_intersect_key($given, array_flip(self::TEXTS)));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $current
+     * @param  array<array-key, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private static function merged(array $current, array $given): array
+    {
+        foreach ($given as $name => $value) {
+            $before = is_array($current[$name] ?? null) ? $current[$name] : [];
+            $current[$name] = match (true) {
+                $name === 'metadata' => Metadata::merge($before, is_array($value) ? $value : ''),
+                is_array($value) => self::merged($before, $value),
+                default => $value,
+            };
+        }
+
+        return Library::named(array_filter($current, fn (mixed $value): bool => $value !== null && $value !== []));
+    }
+
+    /**
      * An invoice names fewer codes than a payment does, and nothing takes its fee away. Checked in Stripe test mode on 2026-12-30.
      *
      * @link https://docs.stripe.com/api/invoices/create#create_invoice-application_fee_amount
@@ -82,7 +123,7 @@ final readonly class ConnectTerms
         if ($params->has('application_fee_amount') && $params->isEmpty('application_fee_amount')) {
             throw StripeError::rule('application_fee_amount needs a number. An invoice keeps its fee.', 'application_fee_amount', 'parameter_invalid_integer');
         }
-        $given = $params->nested('transfer_data', ['amount', 'destination']);
+        $given = $params->clearable('transfer_data', ['amount', 'destination']);
         $isPassedOn = ($given->notEmpty('destination') ?? $current->destination) !== null && ! $params->isEmpty('transfer_data');
         if ($fee !== null && $account === null && ! $isPassedOn) {
             throw StripeError::rule('application_fee_amount needs a connected account: send transfer_data[destination], or make the request for the account with Stripe-Account.', 'application_fee_amount');
@@ -121,7 +162,7 @@ final readonly class ConnectTerms
     }
 
     /**
-     * An existing payment only takes another transfer_data[amount]. Checked in Stripe test mode on 2026-12-29.
+     * An existing payment keeps its destination. Checked in Stripe test mode on 2026-12-29 and 2026-12-31.
      *
      * @link https://docs.stripe.com/api/payment_intents/update#update_payment_intent-transfer_data
      */
@@ -130,7 +171,7 @@ final readonly class ConnectTerms
         if ($params->isEmpty('transfer_data')) {
             throw StripeError::emptyParameter('transfer_data');
         }
-        $given = $params->nested('transfer_data', ['amount', 'destination']);
+        $given = $params->nested('transfer_data', ['amount', 'destination', ...self::TEXTS]);
         if ($given->has('destination')) {
             throw StripeError::unknownParameter('transfer_data[destination]');
         }
@@ -153,10 +194,10 @@ final readonly class ConnectTerms
         return $this->fee === null && $this->onBehalfOf === null && $this->destination === null;
     }
 
-    /** @return array<string, int|string>|null */
+    /** @return array<string, mixed>|null */
     public function transferData(): ?array
     {
-        return $this->destination === null ? null : [...($this->amount === null ? [] : ['amount' => $this->amount]), 'destination' => $this->destination];
+        return $this->destination === null ? null : [...($this->amount === null ? [] : ['amount' => $this->amount]), 'destination' => $this->destination, ...$this->texts];
     }
 
     private static function amount(Parameters $params, string $name): int

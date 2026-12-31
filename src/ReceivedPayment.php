@@ -28,11 +28,13 @@ final class ReceivedPayment
 
     public ?int $feeAmount = null;
 
+    /** @param  array<array-key, mixed>  $texts  Its description and metadata, when your platform gave them. */
     public function __construct(
         private readonly Record $transfer,
         public readonly string $account,
         private readonly int $amount,
         private readonly string $currency,
+        private readonly array $texts = [],
     ) {
         $this->id = Id::make('py');
         $this->created = Clock::now();
@@ -43,7 +45,7 @@ final class ReceivedPayment
     public function toArray(ApiVersion $version): array
     {
         $empty = array_fill_keys([
-            'customer', 'description', 'failure_balance_transaction', 'failure_code', 'failure_message', 'on_behalf_of', 'outcome', 'payment_intent',
+            'customer', 'failure_balance_transaction', 'failure_code', 'failure_message', 'on_behalf_of', 'outcome', 'payment_intent',
             'payment_method', 'receipt_email', 'receipt_number', 'receipt_url', 'review', 'shipping', 'statement_descriptor', 'statement_descriptor_suffix',
             'transfer_data', 'transfer_group', 'calculated_statement_descriptor', ...($version->isBefore(ApiVersion::March2025) ? ['invoice'] : []),
         ], null);
@@ -62,10 +64,11 @@ final class ReceivedPayment
             'captured' => true,
             'created' => $this->created,
             'currency' => $this->currency,
+            'description' => $this->texts['description'] ?? null,
             'disputed' => false,
             'fraud_details' => new stdClass,
             'livemode' => false,
-            'metadata' => new stdClass,
+            'metadata' => (object) ($this->texts['metadata'] ?? []),
             'paid' => true,
             'payment_method_details' => ['stripe_account' => new stdClass, 'type' => 'stripe_account'],
             'refunded' => $this->returned === $this->amount,

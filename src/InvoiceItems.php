@@ -35,8 +35,12 @@ final readonly class InvoiceItems implements Endpoints
         ];
     }
 
-    /** @link https://docs.stripe.com/api/invoiceitems/create */
-    public function create(RecordedRequest $request, ApiVersion $version): Response
+    /**
+     * @link https://docs.stripe.com/api/invoiceitems/create
+     *
+     * @param  list<array{rate: Record, amount: int, taxable: int, reason: string|null}>  $taxAmounts  Which only a request for the lines of an invoice has.
+     */
+    public function create(RecordedRequest $request, ApiVersion $version, array $taxAmounts = []): Response
     {
         $params = Parameters::read($request, $version, self::CREATE, [
             'amount', 'currency', 'customer', 'description', 'discountable', 'discounts', 'invoice', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'quantity_decimal',
@@ -63,6 +67,7 @@ final readonly class InvoiceItems implements Endpoints
         $item->period = $this->period($params) ?? $item->period;
 
         $this->reduce($item, $params);
+        $item->taxAmounts = $taxAmounts;
         $invoice?->automaticTax?->ensureFits([$item], []);
         $this->discounts->replace([], $item->discounts, $item->created);
         $this->billing->useCurrency($customer, $price->currency);
@@ -75,6 +80,36 @@ final readonly class InvoiceItems implements Endpoints
         }
 
         return new Response(200, $item->toArray($version));
+    }
+
+    /**
+     * The line of a subscription can only be taxed, reduced and described with metadata, and the subscription stays as it is.
+     *
+     * Checked in Stripe test mode on 2026-12-31.
+     *
+     * @link https://docs.stripe.com/api/invoice-line-item/update
+     *
+     * @param  list<array{rate: Record, amount: int, taxable: int, reason: string|null}>|null  $taxAmounts  Null when the request does not name them.
+     */
+    public function updateOfSubscription(InvoiceLine $line, Invoice $invoice, Parameters $params, ?array $taxAmounts, bool $isTrial): void
+    {
+        $own = [
+            'discounts' => $this->discounts->read($params, new Purchase($invoice->customer->id, $invoice->account, $invoice->currency, $line->amount(), $invoice->now()), $line->discounts()),
+            'taxRates' => $this->taxRates->read($params, 'tax_rates', $invoice->account, $line->taxRates()),
+            'taxAmounts' => $taxAmounts ?? $line->countedTaxes(),
+            'metadata' => Metadata::merge($line->metadata(), $params->metadata()),
+        ];
+        if ($own['taxAmounts'] !== [] && $own['taxRates'] !== []) {
+            throw StripeError::refusedValue('A line takes tax_amounts or tax_rates, not both.');
+        }
+        $invoice->automaticTax?->ensureFitsPrice($line->item->price, $own['taxRates'] !== []);
+        if ($isTrial) {
+            return;
+        }
+        $before = array_filter($line->discounts(), fn (Discount $one): bool => ! in_array($one, $line->item->discounts, true)); // Those of the subscription go on.
+        $this->discounts->replace(array_values($before), $own['discounts'], $invoice->now());
+        $line->own = $own;
+        $invoice->locate();
     }
 
     private function reduce(InvoiceItem $item, Parameters $params): void
@@ -94,12 +129,20 @@ final readonly class InvoiceItems implements Endpoints
         return new Response(200, $this->find($id, $request)->toArray($version));
     }
 
-    /** @link https://docs.stripe.com/api/invoiceitems/update */
-    public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
+    /**
+     * @link https://docs.stripe.com/api/invoiceitems/update
+     *
+     * @param  list<array{rate: Record, amount: int, taxable: int, reason: string|null}>|null  $taxAmounts  Which only a request for the lines of an invoice has. Null when it does not name them.
+     * @param  bool  $isTrial  Whether nothing changes, because it only has to be seen that it could.
+     */
+    public function update(RecordedRequest $request, string $id, ApiVersion $version, ?array $taxAmounts = null, bool $isTrial = false): Response
     {
         $params = Parameters::read($request, $version, self::UPDATE, [
-            'amount', 'description', 'discountable', 'discounts', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'quantity_decimal', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
+            'amount', 'description', 'discountable', 'discounts', 'invoicing_rules', 'metadata', 'period', 'price', 'price_data', 'pricing', 'quantity', 'quantity_decimal', 'tax_behavior', 'tax_code', 'tax_rates', 'unit_amount', 'unit_amount_decimal',
         ]);
+        if ($params->has('invoicing_rules') && ! $params->isEmpty('invoicing_rules')) { // Emptying them changes nothing. Checked in Stripe test mode on 2026-12-31.
+            throw $params->unsupported('invoicing_rules');
+        }
         $item = $this->find($id, $request);
         if (! $item->isEditable()) {
             throw StripeError::billingRule('This invoice item is on an invoice that is final, so it can no longer change.');
@@ -117,10 +160,17 @@ final readonly class InvoiceItems implements Endpoints
         $period = $this->period($params);
         $reduced = clone $item;
         $this->reduce($reduced, $params);
+        $reduced->taxAmounts = $taxAmounts ?? $item->taxAmounts;
+        if ($reduced->taxAmounts !== [] && $reduced->taxRates !== []) {
+            throw StripeError::refusedValue('A line takes tax_amounts or tax_rates, not both.'); // Checked in Stripe test mode on 2026-12-31.
+        }
         if ($costs !== null) {
             $reduced->price = $costs[0];
         }
         $item->invoice?->automaticTax?->ensureFits([$reduced], []);
+        if ($isTrial) {
+            return new Response(200, $item->toArray($version));
+        }
 
         $invoice = $item->invoice;
         $before = $invoice === null ? null : $this->events->snapshot($invoice);
@@ -129,7 +179,7 @@ final readonly class InvoiceItems implements Endpoints
             [$item->price, $item->quantity, $item->amount, $item->decimal] = $costs;
         }
         $this->discounts->replace($item->discounts, $reduced->discounts, Clock::now());
-        [$item->discounts, $item->taxRates] = [$reduced->discounts, $reduced->taxRates];
+        [$item->discounts, $item->taxRates, $item->taxAmounts] = [$reduced->discounts, $reduced->taxRates, $reduced->taxAmounts];
         $item->metadata = $metadata;
         $item->period = $period ?? $item->period;
         if ($params->has('description')) {

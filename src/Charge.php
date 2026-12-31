@@ -89,7 +89,7 @@ final class Charge
     /** @link https://docs.stripe.com/payments/overcapture#availability */
     private readonly bool $mayTakeMore;
 
-    private ?string $customer;
+    public ?string $customer;
 
     private readonly ?string $invoice;
 

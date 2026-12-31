@@ -144,7 +144,8 @@ final readonly class Settings implements Endpoints
         return array_map(fn (Closure $route): Closure => function (RecordedRequest $request, ApiVersion $version, string $id = '', string $second = '') use ($route): Response {
             $this->offers->default($request->account());
 
-            return $route($request, $version, $id, $second);
+            // Stripe takes these and shows nothing about them. Checked in Stripe test mode on 2026-12-31.
+            return $route($request->without('apple_pay_later')->without('fr_meal_voucher_conecs'), $version, $id, $second);
         }, $routes);
     }
 
