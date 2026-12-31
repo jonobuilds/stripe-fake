@@ -72,8 +72,9 @@ final class Server
      * @param  array<string, string>  $forwards  Addresses that get every event of every key, with the secret to sign with.
      * @param  string  $address  Where a browser finds the server.
      * @param  float|null  $speed  How many seconds pass in one, for every key. Null when time does not pass by itself.
+     * @param  array<array-key, mixed>|null  $catalogue  The products and prices that every key begins with, as hasCatalogue() takes them.
      */
-    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null) {}
+    public function __construct(#[SensitiveParameter] private readonly array $forwards = [], private readonly string $address = 'http://127.0.0.1:12111', private readonly ?float $speed = null, private readonly ?array $catalogue = null) {}
 
     /** Does what Stripe does by itself, for the keys whose time runs. */
     public function keepTime(): void
@@ -376,6 +377,9 @@ final class Server
     {
         if (! isset($this->fakes[$key])) {
             $this->fakes[$key] = StripeFake::separate($this->address);
+            if ($this->catalogue !== null) {
+                $this->fakes[$key]->hasCatalogue($this->catalogue);
+            }
             if ($this->speed !== null) {
                 $this->fakes[$key]->timeRuns($this->speed);
             }

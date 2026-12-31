@@ -23,6 +23,7 @@ Plan these first. They are used in order, and one that is never used fails the t
 | [A request that never arrives](/guide/connection-problems#requests-that-never-arrive) | `$stripe->nextRequest()->losesConnectionBeforeSending()` |
 | [Too many requests](/guide/connection-problems#rate-limits) | `$stripe->nextRequest()->isRateLimited()` |
 | [Something that goes wrong at Stripe](/guide/connection-problems#errors-of-stripe) | `$stripe->nextRequest()->hasServerError()` |
+| [The price IDs in your settings](/guide/products#your-own-products-and-prices) | `$stripe->hasCatalogue('stripe-catalogue.json')` |
 | [Automatic tax](/guide/invoices#automatic-tax) | `$stripe->chargesTax(20)` |
 | [An amount below Stripe's minimum](/guide/payments#minimum-amounts) | `$stripe->acceptsSmallAmounts()` |
 | [Stripe's fees](/guide/balance#fees-and-other-currencies) | `$stripe->chargesFees(1.5, 20)` |
