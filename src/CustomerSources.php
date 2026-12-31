@@ -22,6 +22,9 @@ use LogicException;
 final readonly class CustomerSources implements Endpoints
 {
     /** The two older paths do the same, for one kind. */
+    /** Of the parameter source. */
+    public const OLDER_NAMES = ['card', 'bank_account', 'alipay_account'];
+
     private const KINDS = ['sources' => null, 'cards' => Source::CARD, 'bank_accounts' => Source::BANK_ACCOUNT];
 
     private const FOR_CARD = ['address_city', 'address_country', 'address_line1', 'address_line2', 'address_state', 'address_zip', 'exp_month', 'exp_year', 'metadata', 'name'];
@@ -59,17 +62,15 @@ final readonly class CustomerSources implements Endpoints
     /** @link https://docs.stripe.com/api/cards/create */
     private function create(RecordedRequest $request, ApiVersion $version, string $id, string $endpoint): Response
     {
-        $token = $request->params['source'] ?? $request->params['card'] ?? $request->params['bank_account'] ?? null;
+        $name = array_values(array_intersect(['source', ...self::OLDER_NAMES], array_keys($request->params)))[0] ?? 'source';
+        $token = $request->params[$name] ?? null;
         if ($token === '') {
             throw StripeError::refusedValue('source cannot be empty.', 'source');
         }
         self::ensureToken($token, $request);
         $given = Input::read($request, $version, $endpoint);
-        if (isset($given['alipay_account'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the alipay_account parameter');
-        }
         $customer = $this->customer($id, $request, 400);
-        $method = $this->ofToken($token ?? throw StripeError::missingParameter('source'), $request);
+        $method = $this->ofToken($token ?? throw StripeError::missingParameter('source'), $request, $name);
         foreach ($method->type() === PaymentTypes::CARD ? [] : $this->vault->sources($customer) as $other) {
             if ($other->fingerprint() === $method->fingerprint()) {
                 throw StripeError::sourceExists();
@@ -89,8 +90,9 @@ final readonly class CustomerSources implements Endpoints
      * What a token stands for, before a customer has it.
      *
      * @param  mixed  $token  A test token, such as btok_us_verified or tok_visa.
+     * @param  string  $param  Which one of the request it came in.
      */
-    public function ofToken(mixed $token, RecordedRequest $request): PaymentMethod
+    public function ofToken(mixed $token, RecordedRequest $request, string $param = 'source'): PaymentMethod
     {
         $token = (string) self::ensureToken($token, $request);
         $testCard = TestCards::fromToken($token);
@@ -103,9 +105,9 @@ final readonly class CustomerSources implements Endpoints
             return $code === null ? $this->vault->makeSource($testCard, $request->account(), Source::CARD, 'verified') : throw StripeError::cannotAttach($code);
         }
         if ($token === 'btok_gb') {
-            throw StripeError::refusedValue('This kind of bank account cannot be a source of a customer.', 'source');
+            throw StripeError::refusedValue('This kind of bank account cannot be a source of a customer.', $param);
         }
-        [$name, $status] = TestBankAccounts::fromToken($token) ?? throw StripeError::noSuch(400, 'token', $token, 'source');
+        [$name, $status] = TestBankAccounts::fromToken($token) ?? throw StripeError::noSuch(400, 'token', $token, $param);
 
         return $this->vault->makeSource($name, $request->account(), Source::BANK_ACCOUNT, $status);
     }

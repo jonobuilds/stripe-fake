@@ -29,6 +29,9 @@ final class Billing
     /** @var array<string, KeptPreview> By ID. */
     private array $previews = [];
 
+    /** The latest one, whose subscription and items may not exist outside of it. */
+    public ?Invoice $previewed = null;
+
     /** @var array<string, InvoiceItem> */
     private array $items = [];
 

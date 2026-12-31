@@ -6,12 +6,17 @@ on:
     paths:
       - '.github/workflows/server.yml'
       - 'bin/**'
+      - 'docker/**'
+      - 'go/**'
       - 'npm/**'
+      - 'python/**'
+      - 'ruby/**'
       - 'rust/**'
       - 'src/**'
       - 'tools/build-npm.mjs'
       - 'tools/build-static-php.*'
       - 'tests/Browser/**'
+      - 'tests/Docker/**'
       - 'tests/EndToEnd/**'
       - 'tools/pack-server.php'
   # From publish.yml, which publishes what this makes.
@@ -59,9 +64,9 @@ jobs:
           files=$(git diff --name-only HEAD^1 HEAD)
           changed() { grep -E "$1" <<< "$files"; }
           reasons='["any change"]'
-          if [ "$RELEASE" = true ] || changed '^(\.github/workflows/server\.yml|tools/(build-npm|build-static-php|pack-server)\.|npm/stripe-fake/(stripe-fake\.js|package\.json)$)'; then
+          if [ "$RELEASE" = true ] || changed '^(\.github/workflows/server\.yml|tools/(build-npm|build-static-php|pack-server)\.|npm/stripe-fake/((stripe-fake|program)\.js|package\.json)$)'; then
             reasons='["any change", "the server", "the build"]'
-          elif changed '^(bin/|rust/|src/(Server|Pages)/|src/Browser|tests/EndToEnd/)'; then
+          elif changed '^(bin/|go/|npm/|python/|ruby/|rust/|src/(Server|Pages)/|src/Browser|tests/EndToEnd/)'; then
             reasons='["any change", "the server"]'
           fi
           programs=$(jq -c --argjson reasons "$reasons" 'map(select(.for | IN($reasons[])))' <<< "$PROGRAMS")
@@ -179,11 +184,32 @@ jobs:
         run: |
           composer install --no-interaction --no-progress
           STRIPE_FAKE_PROGRAM=$(ls "$RUNNER_TEMP"/program/stripe-fake*) vendor/bin/pest tests/EndToEnd/WebhookDeliveryTest.php
+      - name: Try the Docker image, with an application in another container
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          mkdir "$RUNNER_TEMP/image" && cp -r "$RUNNER_TEMP/program" "$RUNNER_TEMP/image/$(dpkg --print-architecture)"
+          docker build --tag stripe-fake:test --file docker/Dockerfile "$RUNNER_TEMP/image"
+          tests/Docker/test.sh stripe-fake:test
       - name: Test the Rust package
         run: |
           cd "$RUNNER_TEMP/project/node_modules/.bin" && export PATH="$PWD:$PATH" && cd -
           cargo test
         working-directory: rust/stripe-fake
+      - name: Test the helper for JavaScript
+        run: |
+          cp npm/stripe-fake/tests/fake.test.mjs "$RUNNER_TEMP/project/" && cd "$RUNNER_TEMP/project"
+          npm install stripe@23.4.0
+          node --test fake.test.mjs
+      - name: Test the helpers for Python, Ruby and Go
+        if: matrix.target == 'linux-x64' || matrix.target == 'win32-x64'
+        run: |
+          cd "$RUNNER_TEMP/project/node_modules/.bin" && export PATH="$PWD:$PATH" && cd -
+          python -m venv "$RUNNER_TEMP/python"
+          python=$(ls "$RUNNER_TEMP"/python/{bin/python,Scripts/python.exe} 2> /dev/null || true)
+          (cd python/stripe-fake && "$python" -m pip install --quiet . pytest==9.2.0 stripe==17.2.0 && "$python" -m pytest)
+          export GEM_HOME="$RUNNER_TEMP/gems"
+          (cd ruby/stripe-fake && gem install --no-document stripe:22.0.0 minitest:5.25.4 && ruby -Ilib test/stripe_fake_test.rb)
+          (cd go/stripefake && go vet ./... && cd internal/tests && go test ./...)
       - name: Test a Laravel Rust application
         if: matrix.target == 'linux-x64' || matrix.target == 'darwin-arm64'
         run: |

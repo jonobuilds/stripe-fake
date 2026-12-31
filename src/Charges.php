@@ -20,7 +20,7 @@ final readonly class Charges implements Endpoints
 
     private const ADDRESS = ['city' => null, 'country' => null, 'line1' => null, 'line2' => null, 'postal_code' => null, 'state' => null];
 
-    public function __construct(private Library $library, private Events $events, private DefaultLists $lists) {}
+    public function __construct(private Library $library, private Events $events, private DefaultLists $lists, private Vault $vault) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -51,11 +51,17 @@ final readonly class Charges implements Endpoints
             if ($name === 'transfer_group') {
                 throw StripeError::refusedValue("A payment made this charge. Change the transfer_group of {$charge->payment->id} instead.");
             }
-            if (! in_array($name, ['description', 'fraud_details', 'metadata', 'receipt_email', 'shipping'], true)) {
+            if (! in_array($name, ['customer', 'description', 'fraud_details', 'metadata', 'receipt_email', 'shipping'], true)) {
                 throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
         }
         $text = fn (string $name, ?string $current): ?string => array_key_exists($name, $given) ? (is_string($given[$name]) ? $given[$name] : null) : $current;
+        if (is_string($given['customer'] ?? null)) { // Checked in Stripe test mode on 2026-12-31.
+            if ($charge->customer !== null) {
+                throw StripeError::refusedValue('This charge has a customer already.', 'customer');
+            }
+            $charge->customer = $this->vault->customerFrom(Parameters::ofPage($request), $request->account());
+        }
         $charge->description = $text('description', $charge->description);
         $charge->receiptEmail = $text('receipt_email', $charge->receiptEmail);
         if (is_array($given['fraud_details'] ?? null)) {

@@ -22,7 +22,7 @@ final readonly class Prices implements Endpoints
     /** @link https://docs.stripe.com/api/prices/list#list_prices-lookup_keys "up to 10" */
     private const MOST_LOOKUP_KEYS = 10;
 
-    public function __construct(private Catalogue $catalogue, private Events $events) {}
+    public function __construct(private Catalogue $catalogue, private Events $events, private Products $products) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -55,8 +55,7 @@ final readonly class Prices implements Endpoints
         $previous = $this->holder($lookupKey, $price, $params);
 
         if ($new !== null) {
-            $this->catalogue->add($new);
-            $this->events->record('product.created', $new);
+            $this->products->add($new);
             $new->defaultPrice = $price->id; // No event tells of this. Checked in Stripe test mode on 2026-12-28.
         }
         $this->release($previous);
@@ -173,13 +172,11 @@ final readonly class Prices implements Endpoints
         if (! $params->has('product_data')) {
             return null;
         }
-        $data = $params->nested('product_data', ['active', 'metadata', 'name', 'tax_code']);
-        $product = new Product(Id::make('prod'), $data->notEmpty('name') ?? $data->required('name'), $request->account());
-        $product->isActive = $data->has('active') ? $data->boolean('active') : true;
-        $product->metadata = Metadata::merge([], $data->map('metadata'));
-        $product->taxCode = $data->notEmpty('tax_code') === null ? null : TaxCodes::ensure((string) $data->notEmpty('tax_code'));
 
-        return $product;
+        return $this->products->make(
+            $params->nested('product_data', ['active', 'id', 'metadata', 'name', 'statement_descriptor', 'tax_code', 'tax_details', 'unit_label'])->notUnset(['statement_descriptor', 'tax_code']),
+            $request->account(),
+        );
     }
 
     /**

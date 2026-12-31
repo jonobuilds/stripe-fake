@@ -279,6 +279,28 @@ public function renewCard(string $paymentMethod, int $expMonth, int $expYear, ?s
 
 **Returns** the event `payment_method.automatically_updated`.
 
+## Tax IDs
+
+### verifyTaxId() <Badge type="info" text="Since 0.16.0" /> {#verify-tax-id}
+
+The `verifyTaxId` method says what a government answered when Stripe [asked it about a tax ID](https://docs.stripe.com/billing/customer/tax-ids#validation). Stripe sends `customer.tax_id.updated` for the tax ID of a customer:
+
+```php
+$stripe->verifyTaxId($taxId->id, 'verified', name: 'Ada GmbH', address: 'Berlin');
+```
+
+```php [Signature]
+public function verifyTaxId(string $id, string $status = 'verified', ?string $name = null, ?string $address = null): void
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `$id` | The ID of a tax ID of the type `au_abn`, `eu_vat` or `gb_vat`. Stripe does not check the others. |
+| `$status` | `verified`, `unverified`, `unavailable` or `pending`. |
+| `$name`, `$address` | What the government has on record. |
+
+Without it, the status stays `pending`, as in Stripe's test mode.
+
 ## Disputes, warnings and reviews
 
 These work for card payments that have taken money. From 0.14.0 on, `disputePayment` works for direct debits too.
@@ -493,6 +515,18 @@ public function fails(string $code = 'insufficient_funds'): void
 ```
 
 `$code` is one of the [failure codes](#bank-failure-codes).
+
+### topUp()->reverses() <Badge type="info" text="Since 0.16.0" /> {#top-up-reverses}
+
+The `reverses` method takes back a top-up that succeeded, for example because your bank account did not allow the debit. The money leaves your Stripe balance, and Stripe sends `topup.reversed`:
+
+```php
+$stripe->topUp($topUp->id)->reverses();
+```
+
+```php [Signature]
+public function reverses(): void
+```
 
 ### Bank failure codes
 

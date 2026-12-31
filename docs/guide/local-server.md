@@ -8,7 +8,7 @@ description: Run stripe-fake as a local server, for tests in Rust, Go, JavaScrip
 
 In PHP, the fake lives inside your test. For any other language it can run as a server on your computer, which your Stripe library talks to in place of `https://api.stripe.com`. It is the same fake, so it knows the same payments, subscriptions and errors.
 
-[Other languages](/guide/other-languages) has a complete test for Go, JavaScript, Python and Ruby. This page explains the server itself.
+JavaScript, Python, Ruby, Go and Rust have [a helper](/guide/other-languages) that starts the server and talks to it for you. This page explains the server itself.
 
 ::: warning Experimental
 The command and the `/_fake` address can still change in any release.
@@ -36,7 +36,11 @@ composer require --dev jonobuilds/stripe-fake
 vendor/bin/stripe-fake
 ```
 
+Or run it in [Docker](/guide/docker) <Badge type="info" text="Since 0.16.0" />, with nothing to install.
+
 The server listens on `http://127.0.0.1:12111`, which only your own computer can reach. `--port=8080` chooses another port, and `--port=0` any that is free. The first line of the output has the address.
+
+With `--host=0.0.0.0`, other computers in your network can reach it too <Badge type="info" text="Since 0.16.0" />. Add `--url` with the address that a browser finds it at, such as `--url=http://192.168.1.20:12111`, and the [pages](#pages-in-a-browser) open there. They can then also open the [control panel](/guide/control-panel), which needs no key.
 
 Now give your Stripe library that address and a key. It doesn't have to be a real one: anything that begins with `sk_test_` works.
 
@@ -102,6 +106,8 @@ npx stripe-fake --forward-to=http://localhost:3000/stripe/webhook
 ```
 
 Every event now goes there, for every key, and the server prints how your application answered. They are signed with `whsec_test`, unless you choose another secret with `--webhook-secret`.
+
+When the server cannot find the name in that address, it says so and starts anyway. It looks again for every webhook. <Badge type="info" text="Since 0.16.0" />
 
 ### In a test
 
@@ -358,13 +364,13 @@ A test can change the speed of its own key with `[["timeRuns", 3600]]`, and stop
 
 Send a `DELETE` to `/_fake` with the key of the test. The server forgets that Stripe, stops its webhooks, and answers with its `problems`: requests that the fake does not support, and outcomes that you planned but that never happened. A test should fail when there are any. A webhook that failed is not among them.
 
-## Rust
+## Helpers for your language
 
-The [`stripe-fake` crate](https://crates.io/crates/stripe-fake) starts the server for your tests, gives each a key, and checks for problems at the end. [Rust](/guide/rust) shows how to use it.
+You don't have to send these requests yourself in [JavaScript](/guide/javascript), [Python](/guide/python), [Ruby](/guide/ruby), [Go](/guide/go) and [Rust](/guide/rust). Each has a helper that starts the server for your tests, gives each a key, and checks for problems at the end.
 
 ## GitHub Actions
 
-Nothing has to be set up for the crate, apart from the command itself:
+The helpers start the server by themselves, so only the command has to be installed. This is a project in Rust:
 
 ```yaml
 - run: npm ci
@@ -376,7 +382,7 @@ For another language, start the server in the background before your tests:
 ```yaml
 - run: npm ci
 - run: npx stripe-fake &
-- run: go test ./...
+- run: mvn test
 ```
 
 ## What is missing

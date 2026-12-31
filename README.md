@@ -44,7 +44,7 @@ It works with Pest 3, 4 and 5. Pest finds the plugin by itself, and Laravel need
 
 In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
 
-Tests in [Go, Python, Ruby and other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`). [JavaScript](https://jonobuilds.github.io/stripe-fake/guide/javascript) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust), which has [a crate](https://crates.io/crates/stripe-fake), have guides of their own. That is experimental.
+Tests in [other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`). [JavaScript](https://jonobuilds.github.io/stripe-fake/guide/javascript), [Python](https://jonobuilds.github.io/stripe-fake/guide/python), [Ruby](https://jonobuilds.github.io/stripe-fake/guide/ruby), [Go](https://jonobuilds.github.io/stripe-fake/guide/go) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust) have a helper that starts it for your tests. That is experimental.
 
 ## Usage
 
@@ -138,8 +138,8 @@ Or pick a single one with `$stripe->lastEvent('payment_intent.succeeded')->signe
 | Financial reports, and carbon removal | [Reports and Sigma](https://jonobuilds.github.io/stripe-fake/guide/reports) and [Climate orders](https://jonobuilds.github.io/stripe-fake/guide/climate) |
 | A Laravel application, or Laravel Cashier | [Laravel](https://jonobuilds.github.io/stripe-fake/guide/laravel) and [Laravel Cashier](https://jonobuilds.github.io/stripe-fake/guide/cashier) |
 | JavaScript, TypeScript and Next.js | [JavaScript and TypeScript](https://jonobuilds.github.io/stripe-fake/guide/javascript) |
-| Rust | [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust) |
-| Go, Python, Ruby and others | [Other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) and [Local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) |
+| Python, Ruby, Go and Rust | [Python](https://jonobuilds.github.io/stripe-fake/guide/python), [Ruby](https://jonobuilds.github.io/stripe-fake/guide/ruby), [Go](https://jonobuilds.github.io/stripe-fake/guide/go) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust) |
+| Any other language | [Other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) and [Local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) |
 
 You will also find [real-world examples](https://jonobuilds.github.io/stripe-fake/examples/), a [cheat sheet](https://jonobuilds.github.io/stripe-fake/reference/outcomes) of every outcome, and the [API reference](https://jonobuilds.github.io/stripe-fake/reference/api/).
 

@@ -272,9 +272,15 @@ When nobody connects the destination within seven days, Stripe disables it. This
 Asking for a type that the fake does not build fails with an explanation. Describe the event yourself if you need one:
 
 ```php
-$event = $stripe->customEvent('topup.reversed', [
-    'id' => 'tu_123',
-    'object' => 'topup',
-    'status' => 'reversed',
+$event = $stripe->customEvent('reserve.hold.created', [
+    'id' => 'resv_123',
+    'object' => 'reserve.hold',
+    'amount' => 5000,
 ]);
+```
+
+For an object that exists in the test, give its ID instead. The event then shows it as it is now, in the API version of your webhooks:
+
+```php
+$event = $stripe->customEvent('issuing_dispute.funds_rescinded', $dispute->id); // Since 0.16.0
 ```

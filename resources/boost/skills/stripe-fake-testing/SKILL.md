@@ -182,7 +182,7 @@ $this->call('POST', '/stripe/webhook', server: [
 
 If the application takes thin events, put `v1.` before the type: `$stripe->lastEvent('v1.payment_intent.succeeded')`.
 
-Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('topup.reversed', ['id' => 'tu_123', 'object' => 'topup'])`.
+Send the same event twice as well, because Stripe can. For an event that the fake does not build, use `$stripe->customEvent('reserve.hold.created', ['id' => 'resv_123', 'object' => 'reserve.hold'])`.
 
 Before the webhook endpoint moves to a newer API version, call `$upgrade = $stripe->webhookUpgrade('2025-03-31.basil')` at the start of a test, and read `$upgrade->report()` at the end. It lists the fields that the events lose and where each value is now. Then run the tests with `$stripe->webhooksHaveVersion('2025-03-31.basil')`.
 
@@ -246,12 +246,13 @@ The fake cannot know these, so tell it when a test depends on them:
 ```php
 $stripe->hasRadarRule("Block if :card_country: = 'FR'");  // a rule from the Dashboard. radarSees(['risk_score' => 80]) says what Radar knows
 $stripe->acceptsCardTokens();                             // an older account that saves cards from tok_visa for customers
+$stripe->forwardsRequests('https://pay.example', '{}');    // another processor that gets a card with /v1/forwarding/requests, and what it answers
 $stripe->hasDelays();                                     // search and some events lag behind, until timePasses('1 minute')
 $second = $stripe->accountWithKey('sk_test_second');      // another Stripe account. Without this, all secret keys share the same data
 ```
 
 ## Not supported
 
-Forwarding, `/v1/sources` and creating charges directly: `POST /v1/charges` refuses every source, as Stripe test mode does, so create a PaymentIntent instead. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works.
+`/v1/sources`, which Stripe has ended, and creating charges directly: `POST /v1/charges` refuses every source, as Stripe test mode does, so create a PaymentIntent instead. A direct debit is `processing` until `lastPayment()->settles()`, and a subscription is `active` meanwhile. Every stripe-php release from 12.8.1 to 24.0.0 works.
 
 Before planning a test, check https://jonobuilds.github.io/stripe-fake/reference/endpoints for what works and https://jonobuilds.github.io/stripe-fake/reference/limits for what does not. The payment methods are in https://jonobuilds.github.io/stripe-fake/guide/payment-methods.

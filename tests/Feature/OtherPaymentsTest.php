@@ -620,13 +620,8 @@ it('names what it does not know about other ways to pay', function (Closure $cal
     expect($error)->toBeInstanceOf(StripeFakeException::class)->and($error->getMessage())->toContain($named);
     StripeFake::finish();
 })->with([
-    'microdeposits from a browser' => [function () {
-        $payment = byBankAccount();
-        stripe()->paymentIntents->verifyMicrodeposits($payment->id, ['client_secret' => $payment->client_secret, 'amounts' => [32, 45]]);
-    }, 'client_secret'],
     'a direct charge with a fee' => [fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'application_fee' => 10]), 'application_fee'],
     'a direct charge for another account' => [fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'destination' => ['account' => 'acct_1']]), 'destination'],
-    'a direct charge with a Radar session' => [fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'radar_options' => ['session' => 'rse_1']]), 'radar_options'],
     'a bank account in the browser' => [fn () => test()->fake->browserSetup(stripe()->setupIntents->create(methodTypes('us_bank_account'))->id)->savesCard(), 'us_bank_account'],
     'authentication of a bank account' => [fn () => test()->fake->browserSetup(savedBankAccount()->id)->completesAuthentication(), 'microdeposits'],
 ]);
@@ -642,7 +637,17 @@ it('refuses a direct charge for an account that does not exist', function () {
     expect(refusal(fn () => stripe()->charges->create(['amount' => 1000, 'currency' => 'gbp', 'source' => 'tok_visa', 'transfer_data' => ['destination' => 'acct_nope']])))->toBe([400, 'resource_missing', 'destination']);
 });
 
-it('makes confirmation tokens for cards only', function () {
-    expect(thrownBy(fn () => stripe()->testHelpers->confirmationTokens->create(['payment_method' => 'pm_usBankAccount_success']))->getMessage())->toContain('us_bank_account');
-    StripeFake::finish();
+// Checked in Stripe test mode on 2026-12-31.
+it('refuses the client_secret with a secret key when it verifies microdeposits', function () {
+    $payment = byBankAccount();
+
+    expect(refusal(fn () => stripe()->paymentIntents->verifyMicrodeposits($payment->id, ['client_secret' => $payment->client_secret, 'amounts' => [32, 45]])))
+        ->toBe([400, 'parameter_unknown', 'client_secret']);
+});
+
+it('makes a confirmation token for a bank account, with what the customer agrees to', function () {
+    $token = stripe()->testHelpers->confirmationTokens->create(['payment_method' => 'pm_usBankAccount_success']);
+
+    expect($token->payment_method_preview->type)->toBe('us_bank_account')
+        ->and($token->mandate_data->customer_acceptance->type)->toBe('online');
 })->skip(fn () => ! Version::has('ConfirmationToken'), 'This stripe-php release has no confirmation tokens.');

@@ -84,6 +84,6 @@ Time passes for all customers alike, and never goes back. To begin again, press 
 
 ## Who can open it
 
-The panel needs no key, like the other pages of the server. The server only listens on your own computer, and refuses buttons that a page of another website tries to press. Long keys, such as those of a real test account, are shortened on the page.
+The panel needs no key, like the other pages of the server. The server only listens on your own computer, unless you start it with [`--host`](/guide/local-server#starting-the-server) or publish its port from [Docker](/guide/docker) to your network. Then others there can open the panel too, and see and change everything in it. It refuses buttons that a page of another website tries to press. Long keys, such as those of a real test account, are shortened on the page.
 
 It is a tool for you, and not a copy of Stripe's Dashboard. In an automated test, use the [steps of `/_fake`](/guide/local-server#choosing-what-happens), because the page can change in any release.

@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use Closure;
+use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 
 /**
- * The tax IDs of customers and of your own account. Stripe checks some of them with a government later, which the fake leaves at pending.
+ * The tax IDs of customers and of your own account. Stripe checks some of them with a government later, which the fake leaves at pending until a test says how it ended.
  *
  * Checked in Stripe test mode on 2026-12-28.
  *
@@ -30,6 +31,9 @@ final readonly class TaxIds implements Endpoints
         'gb_vat' => '/^(GB|XI)?(\d{9}|\d{12}|GD\d{3}|HA\d{3})$/', 'in_gst' => '/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}$/', 'no_vat' => '/^\d{9}MVA$/',
         'nz_gst' => '/^\d{8,9}$/', 'us_ein' => '/^\d{2}-?\d{7}$/',
     ];
+
+    /** That a customer has. Checked in Stripe test mode on 2026-12-31. */
+    public const MOST = 5;
 
     public function __construct(private Library $library, private Vault $vault, private Events $events) {}
 
@@ -82,10 +86,14 @@ final readonly class TaxIds implements Endpoints
     public function make(string $type, string $value, ?string $customer, ?string $account, array $owner = [], string $param = 'value'): Record
     {
         $made = $this->draw($type, $value, $customer, $account, $owner, $param);
-        foreach ($customer === null ? [] : $this->of($customer, $account) as $other) {
+        $others = $customer === null ? [] : $this->of($customer, $account);
+        foreach ($others as $other) {
             if ($other->text('type') === $type && $other->text('value') === $value) {
                 throw StripeError::rule('The customer has this tax ID already.', code: 'resource_already_exists');
             }
+        }
+        if (count($others) >= self::MOST) {
+            throw StripeError::refusedValue("Customer {$customer} has ".self::MOST.' tax IDs already, which is the most.');
         }
 
         return $this->library->add($made);
@@ -110,6 +118,23 @@ final readonly class TaxIds implements Endpoints
     {
         if (preg_match(self::PATTERNS[$type] ?? '/./', $value) !== 1) {
             throw StripeError::rule("The value is not a valid tax ID of the type {$type}.", $param, 'tax_id_invalid');
+        }
+    }
+
+    /** The government has answered. Stripe leaves tax IDs at pending in test mode, so this follows its documentation. */
+    public function verify(string $id, string $status, ?string $name, ?string $address): void
+    {
+        $found = $this->library->onAnyAccount('tax_id', $id) ?? throw new StripeFakeException("There is no tax ID {$id} in this test.");
+        if (! in_array($found->text('type'), self::VERIFIED, true)) {
+            throw new StripeFakeException("Stripe does not check tax IDs of the type {$found->text('type')}. It checks ".implode(', ', self::VERIFIED).'.');
+        }
+        if (! in_array($status, ['pending', 'unavailable', 'unverified', 'verified'], true)) {
+            throw new StripeFakeException("'{$status}' is not a status of a tax ID. Use verified, unverified, unavailable or pending.");
+        }
+        $before = clone $found;
+        $found->values['verification'] = ['status' => $status, 'verified_address' => $address, 'verified_name' => $name];
+        if ($found->text('customer') !== null) {
+            $this->events->changed('customer.tax_id.updated', $before, $found);
         }
     }
 

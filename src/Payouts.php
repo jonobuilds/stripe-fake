@@ -6,7 +6,6 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * Money that leaves Stripe for a bank account, on your own account and on connected ones.
@@ -51,7 +50,8 @@ final readonly class Payouts implements Deadlines, Endpoints
             throw StripeError::notAnInteger('amount');
         }
         if (isset($given['payout_method'])) {
-            throw UnsupportedRequest::detail($request->method, $request->path, 'the payout_method parameter');
+            // The ones that Global Payouts makes belong to a financial account. Checked in Stripe test mode on 2026-12-31.
+            throw StripeError::noSuch(400, 'payout_method', is_string($given['payout_method']) ? $given['payout_method'] : '', 'payout_method');
         }
         $account = $request->account();
         $currency = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : '';

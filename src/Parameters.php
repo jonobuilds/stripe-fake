@@ -93,6 +93,16 @@ final readonly class Parameters
     }
 
     /**
+     * The same for what an empty string takes away.
+     *
+     * @param  list<string>|null  $modelled
+     */
+    public function clearable(string $name, ?array $modelled): self
+    {
+        return $this->has($name) && $this->isEmpty($name) ? new self($this->request, [], $this->name($name), $this->version) : $this->nested($name, $modelled);
+    }
+
+    /**
      * The entries of a list of objects, such as items[0][price].
      *
      * @param  list<string>|null  $modelled  Null when ensureOnly() says what Stripe takes.
@@ -160,11 +170,11 @@ final readonly class Parameters
     /**
      * Some of the parameters as they were sent, when the request has them.
      *
-     * @return array<array-key, mixed>
+     * @return array<string, mixed>
      */
     public function given(string ...$names): array
     {
-        return array_intersect_key($this->values, array_flip($names));
+        return Library::named(array_intersect_key($this->values, array_flip($names)));
     }
 
     public function has(string $name): bool
@@ -237,6 +247,16 @@ final readonly class Parameters
     public function notEmpty(string $name): ?string
     {
         return $this->isEmpty($name) ? throw StripeError::emptyParameter($this->name($name)) : $this->string($name);
+    }
+
+    /** @param  list<string>  $names  That cannot be empty in this place. */
+    public function notUnset(array $names): self
+    {
+        foreach ($names as $name) {
+            $this->notEmpty($name);
+        }
+
+        return $this;
     }
 
     public function boolean(string $name): bool

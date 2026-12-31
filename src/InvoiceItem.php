@@ -41,6 +41,9 @@ final class InvoiceItem
     /** @var list<Record> */
     public array $taxRates = [];
 
+    /** @var list<array{rate: Record, amount: int, taxable: int, reason: string|null}> What a request said about the taxes of its line, whatever the amount becomes. */
+    public array $taxAmounts = [];
+
     public ?Subscription $subscription = null;
 
     public ?SubscriptionItem $subscriptionItem = null;

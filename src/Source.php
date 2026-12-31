@@ -42,6 +42,9 @@ final class Source
         $this->account = $method->account;
     }
 
+    /** The last month that Stripe said the card expires in, such as '2027-05'. */
+    public ?string $announced = null;
+
     /** @var array<array-key, mixed> The payment method has its own. Checked in Stripe test mode on 2026-12-30. */
     public array $metadata = [];
 

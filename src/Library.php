@@ -65,6 +65,19 @@ final class Library
         return $this->all($kind, $account)[$id] ?? null;
     }
 
+    /** Whatever has this ID, on one account. */
+    public function any(string $id, ?string $account): ?object
+    {
+        foreach (array_keys($this->records + $this->shelves) as $kind) {
+            $found = $this->find($kind, $id, $account);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
     /** @return array<string, object> Oldest first. */
     public function all(string $kind, ?string $account): array
     {

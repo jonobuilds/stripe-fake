@@ -19,6 +19,11 @@ final readonly class PaymentTypes
 {
     public const CARD = 'card';
 
+    /** One of your own, such as cheques. @link https://docs.stripe.com/payments/payment-methods/custom-payment-methods */
+    public const CUSTOM = 'custom';
+
+    public const CUSTOM_KIND = 'custom_payment_method_type';
+
     /** What Stripe calls a debit of a bank account that is a source. It no longer makes any. */
     public const LEGACY_DEBIT = 'ach_debit';
 
@@ -152,6 +157,7 @@ final readonly class PaymentTypes
         return match (true) {
             self::isDebit($type) => self::DEBITS[$type],
             $type === self::INTERAC => ['cad'],
+            $type === self::LEGACY_DEBIT => ['usd'],
             RedirectMethods::isKnown($type) => RedirectMethods::currencies($type),
             default => null,
         };
@@ -648,11 +654,11 @@ final readonly class PaymentTypes
     /** @return array<string, mixed> */
     private function transfer(Parameters $given): array
     {
-        if ($given->oneOf('funding_type', ['bank_transfer']) === null) {
+        if ($given->choice('funding_type', ['bank_transfer']) === null) {
             return $given->has('bank_transfer') ? throw StripeError::refusedValue('A bank transfer needs payment_method_options[customer_balance][funding_type]=bank_transfer.') : []; // Checked in Stripe test mode on 2026-12-30.
         }
         $transfer = $given->nested('bank_transfer', ['eu_bank_transfer', 'requested_address_types', 'type']); // Stripe does not show the requested_address_types. Checked in Stripe test mode on 2026-12-30.
-        $type = $transfer->oneOf('type', CashBalances::transferTypes())
+        $type = $transfer->choice('type', CashBalances::transferTypes())
             ?? throw StripeError::refusedValue('A payment by bank transfer needs payment_method_options[customer_balance][bank_transfer][type].');
         if ($type !== 'eu_bank_transfer') {
             return ['bank_transfer' => ['type' => $type], 'funding_type' => 'bank_transfer'];

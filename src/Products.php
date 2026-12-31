@@ -48,30 +48,17 @@ final readonly class Products implements Endpoints
     {
         $params = Parameters::read($request, $version, self::CREATE, [...self::MODELLED, 'default_price_data', 'id']);
         $account = $request->account();
-        $id = $params->string('id');
-        if ($id === '' || ($id !== null && $this->catalogue->wasDeleted($id, $account))) {
-            throw $params->unsupported($id === '' ? 'an empty id' : 'the id of a product that was deleted');
-        }
-        if ($id !== null && $this->catalogue->product($id, $account) !== null) {
-            throw StripeError::productExists();
-        }
-        foreach (['statement_descriptor', 'unit_label', 'url'] as $name) {
-            if ($params->isEmpty($name)) {
-                throw $params->unsupported("an empty {$name}");
-            }
-        }
-        $params->notEmpty('description');
-        $product = new Product($id ?? Id::make('prod'), $params->notEmpty('name') ?? $params->required('name'), $account);
-        $this->change($product, $params);
+        $product = $this->make($params, $account);
 
         if ($params->has('default_price_data')) {
-            $price = $this->catalogue->newPrice($params->nested('default_price_data', Catalogue::PRICE_DATA), $product->id, $account);
+            $data = $params->nested('default_price_data', [...Catalogue::PRICE_DATA, 'metadata']);
+            $price = $this->catalogue->newPrice($data, $product->id, $account);
+            $price->metadata = $data->isEmpty('metadata') ? throw StripeError::emptyParameter($data->name('metadata')) : Metadata::merge([], $data->map('metadata'));
             $product->defaultPrice = $price->id;
             $this->catalogue->add($price);
             $this->events->record('price.created', $price);
         }
-        $this->catalogue->add($product);
-        $this->events->record('product.created', $product);
+        $this->add($product);
 
         return new Response(200, $product->toArray($version));
     }
@@ -84,14 +71,38 @@ final readonly class Products implements Endpoints
         return new Response(200, $this->find($id, $request)->toArray($version));
     }
 
+    /**
+     * A new product that is not saved yet, also when a request for a price or a line describes it. Checked in Stripe test mode on 2026-12-31.
+     *
+     * @param  Parameters  $data  With parameters of a product only.
+     */
+    public function make(Parameters $data, ?string $account): Product
+    {
+        $id = $data->notEmpty('id');
+        if ($id !== null && $this->catalogue->product($id, $account) !== null) {
+            throw StripeError::productExists();
+        }
+        foreach (['description', 'unit_label', 'url'] as $name) {
+            $data->notEmpty($name);
+        }
+        $product = new Product($id ?? Id::make('prod'), $data->notEmpty('name') ?? $data->required('name'), $account);
+        $this->change($product, $data);
+
+        return $product;
+    }
+
+    public function add(Product $product): void
+    {
+        $this->catalogue->forgetDeleted($product->id, $product->account);
+        $this->catalogue->add($product);
+        $this->events->record('product.created', $product);
+    }
+
     /** @link https://docs.stripe.com/api/products/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
         $params = Parameters::read($request, $version, self::UPDATE, [...self::MODELLED, 'default_price']);
         $product = $this->find($id, $request);
-        if ($params->isEmpty('statement_descriptor')) {
-            throw $params->unsupported('an empty statement_descriptor');
-        }
         $defaultPrice = $this->defaultPrice($product, $params);
 
         $before = clone $product;
@@ -175,7 +186,7 @@ final readonly class Products implements Endpoints
         $product->description = $description === '' ? null : $description;
         $product->url = $url; // Stripe test mode keeps an empty one as it is, checked on 2026-12-28.
         $product->unitLabel = $unitLabel === '' ? null : $unitLabel;
-        $product->statementDescriptor = $descriptor;
+        $product->statementDescriptor = $descriptor === '' ? null : $descriptor;
         $product->images = $images;
         $product->isActive = $active;
         $product->isShippable = $shippable;
@@ -192,10 +203,10 @@ final readonly class Products implements Endpoints
     private function taxDetails(Product $product, Parameters $params): array
     {
         if ($params->has('tax_code') && $params->has('tax_details')) {
-            throw StripeError::refusedValue('A product takes tax_code or tax_details, not both.', 'tax_code');
+            throw StripeError::refusedValue('A product takes tax_code or tax_details, not both.', $params->name('tax_code'));
         }
         if ($params->has('tax_code')) {
-            return $params->isEmpty('tax_code') ? [null, null] : [TaxCodes::ensure((string) $params->string('tax_code')), $product->performanceLocation];
+            return $params->isEmpty('tax_code') ? [null, null] : [TaxCodes::ensure((string) $params->string('tax_code'), $params->name('tax_code')), $product->performanceLocation];
         }
         if (! $params->has('tax_details') || $params->isEmpty('tax_details')) {
             return $params->has('tax_details') ? [null, null] : [$product->taxCode, $product->performanceLocation];
@@ -208,7 +219,7 @@ final readonly class Products implements Endpoints
             throw StripeError::refusedValue('A performance_location needs a tax_code.');
         }
 
-        return [$code === null || $code === $product->taxCode ? $code : TaxCodes::ensure($code, 'tax_details[tax_code]'), $location];
+        return [$code === null || $code === $product->taxCode ? $code : TaxCodes::ensure($code, $given->name('tax_code')), $location];
     }
 
     /**
@@ -264,13 +275,20 @@ final readonly class Products implements Endpoints
     private function statementDescriptor(Parameters $params): ?string
     {
         $descriptor = $params->string('statement_descriptor');
-        if ($descriptor === null) {
-            return null;
+        if ($descriptor === null || $descriptor === '') {
+            return $descriptor;
         }
         if (mb_strlen($descriptor) > 22 || preg_match('/[<>]/', $descriptor) === 1) {
             throw StripeError::refusedValue('statement_descriptor takes at most 22 characters, without < or >.', $params->name('statement_descriptor'));
         }
-        if (preg_match('/^(?=.*[A-Za-z])[\x20-\x7E]+$/', $descriptor) !== 1 || preg_match('/[\\\\"\'*]/', $descriptor) === 1) {
+        // Checked in Stripe test mode on 2026-12-31.
+        if (preg_match('/[A-Za-z]/', $descriptor) !== 1) {
+            throw StripeError::refusedValue('statement_descriptor needs at least one Latin letter.', $params->name('statement_descriptor'));
+        }
+        if (preg_match('/[\\\\"\'*]/', $descriptor, $match) === 1) {
+            throw StripeError::refusedValue("statement_descriptor cannot have {$match[0]}.", $params->name('statement_descriptor'));
+        }
+        if (preg_match('/^[\x20-\x7E]+$/', $descriptor) !== 1) {
             throw $params->unsupported("the statement_descriptor '{$descriptor}'");
         }
 

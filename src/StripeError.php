@@ -890,6 +890,12 @@ final class StripeError extends Exception
         return str_contains($name, '.') ? $error->stored(ErrorStorage::Undocumented) : $error;
     }
 
+    /** Checked in Stripe test mode on 2026-12-31. */
+    public static function notExpandableInList(string $name): self
+    {
+        return self::invalidRequest(400, null, "A list of invoices cannot expand {$name}. Expand it on a single invoice.");
+    }
+
     /** @link https://docs.stripe.com/error-codes#property-expansion-max-depth */
     public static function expandsTooDeep(string $name): self
     {
@@ -897,9 +903,9 @@ final class StripeError extends Exception
     }
 
     /** A value that Stripe test mode refuses without a code, checked on 2026-12-28. The message says why. */
-    public static function refusedValue(string $message, ?string $param = null): self
+    public static function refusedValue(string $message, ?string $param = null, ?string $code = null): self
     {
-        return self::invalidRequest(400, null, $message, $param);
+        return self::invalidRequest(400, $code, $message, $param);
     }
 
     /**
@@ -1147,6 +1153,22 @@ final class StripeError extends Exception
     public static function gone(string $message): self
     {
         return self::invalidRequest(404, null, $message, null)->stored(ErrorStorage::Undocumented);
+    }
+
+    /** The specification lists this path, and Stripe does not know it. Checked in Stripe test mode on 2026-12-31, like the two below. */
+    public static function unknownUrl(string $method, string $path): self
+    {
+        return self::invalidRequest(404, null, "Stripe does not know this URL ({$method}: {$path}).")->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function morePermissionsNeeded(): self
+    {
+        return self::invalidRequest(403, 'more_permissions_required', 'The API key does not have the permissions that this endpoint needs.')->stored(ErrorStorage::Undocumented);
+    }
+
+    public static function noSubscriptionOf(string $customer, string $id, int $status): self
+    {
+        return self::invalidRequest($status, 'resource_missing', "The customer {$customer} has no subscription {$id}.", 'subscription')->stored(ErrorStorage::Undocumented);
     }
 
     public static function rule(string $message, ?string $param = null, ?string $code = null): self

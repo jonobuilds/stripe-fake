@@ -65,6 +65,11 @@ final class Refunds implements Deadlines, Endpoints
             throw UnsupportedRequest::detail($request->method, $request->path, 'the transfer_data parameter');
         }
 
+        foreach (['customer', 'currency', 'origin'] as $name) { // They are for money that paid for nothing. Checked in Stripe test mode on 2026-12-31.
+            if (array_key_exists($name, $request->params)) {
+                throw StripeError::unknownParameter($name);
+            }
+        }
         $params = Parameters::read($request, $version, self::CREATE, ['amount', 'charge', 'instructions_email', 'metadata', 'payment_intent', 'reason', 'refund_application_fee', 'reverse_transfer']);
         $reason = $params->oneOf('reason', ['duplicate', 'fraudulent', 'requested_by_customer']);
         $metadata = $params->map('metadata');

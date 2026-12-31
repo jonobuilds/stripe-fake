@@ -19,7 +19,7 @@ final readonly class Plans implements Endpoints
 {
     private const PATH = '/v1/plans';
 
-    public function __construct(private Catalogue $catalogue, private Events $events) {}
+    public function __construct(private Catalogue $catalogue, private Events $events, private Products $products) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -65,7 +65,10 @@ final readonly class Plans implements Endpoints
         if ($id !== null && $this->catalogue->price($id, $request->account()) !== null) {
             throw StripeError::rule("There is a plan {$id} already.", code: 'resource_already_exists');
         }
-        $new = is_array($product) ? $this->product($product, $request) : null;
+        $new = is_array($product) ? $this->products->make(
+            Parameters::of($request, ['product' => $product])->nested('product', ['active', 'id', 'metadata', 'name', 'statement_descriptor', 'tax_code', 'tax_details', 'unit_label'])->notUnset(['statement_descriptor', 'tax_code']),
+            $request->account(),
+        ) : null;
         $productId = $new->id ?? (is_string($product) ? $product : '');
         if ($new === null && $this->catalogue->product($productId, $request->account()) === null) {
             throw StripeError::noSuchProduct($productId, 'product');
@@ -83,27 +86,12 @@ final readonly class Plans implements Endpoints
         $price->metadata = Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
         $price->trialDays = is_int($given['trial_period_days'] ?? null) ? $given['trial_period_days'] : null;
         if ($new !== null) {
-            $this->catalogue->add($new);
-            $this->events->record('product.created', $new);
+            $this->products->add($new);
         }
         $this->catalogue->add($price);
         $this->events->record('price.created', $price);
 
         return new Response(200, self::of($price)->toArray($version));
-    }
-
-    /** @param  array<array-key, mixed>  $given */
-    private function product(array $given, RecordedRequest $request): Product
-    {
-        $name = $given['name'] ?? throw StripeError::missingParameter('product[name]');
-        $product = new Product(is_string($given['id'] ?? null) ? $given['id'] : Id::make('prod'), is_string($name) ? $name : '', $request->account());
-        foreach (array_keys(array_diff_key($given, ['id' => 1, 'name' => 1, 'active' => 1, 'metadata' => 1])) as $other) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the product[{$other}] parameter");
-        }
-        $product->isActive = ($given['active'] ?? 'true') === 'true';
-        $product->metadata = Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []);
-
-        return $product;
     }
 
     private function list(RecordedRequest $request, ApiVersion $version): Response
@@ -134,10 +122,12 @@ final readonly class Plans implements Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}');
         $price = $this->find($id, $request);
-        if (isset($given['product'])) {
-            throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, 'the product parameter');
+        $product = is_string($given['product'] ?? null) ? $given['product'] : $price->product; // Checked in Stripe test mode on 2026-12-31.
+        if ($this->catalogue->product($product, $request->account()) === null) {
+            throw StripeError::noSuchProduct($product, 'product');
         }
         $before = clone $price;
+        $price->product = $product;
         $price->isActive = ($given['active'] ?? $price->isActive) === true;
         $price->nickname = array_key_exists('nickname', $given) ? (is_string($given['nickname']) ? $given['nickname'] : null) : $price->nickname;
         $price->trialDays = is_int($given['trial_period_days'] ?? null) ? $given['trial_period_days'] : $price->trialDays;

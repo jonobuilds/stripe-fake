@@ -104,8 +104,10 @@ final readonly class Transfers implements Endpoints
      * Moves money to a connected account. A transfer from a charge waits for the money of the charge.
      *
      * @link https://docs.stripe.com/connect/separate-charges-and-transfers#transfer-availability
+     *
+     * @param  array<string, mixed>  $texts  What a payment says about its transfer. Checked in Stripe test mode on 2026-12-31.
      */
-    public function send(int $amount, string $currency, string $destination, ?string $account, ?Charge $charge, ?string $group = null, int $fee = 0, ?string $settles = null): Record
+    public function send(int $amount, string $currency, string $destination, ?string $account, ?Charge $charge, ?string $group = null, int $fee = 0, ?string $settles = null, array $texts = []): Record
     {
         $theirs = $this->currencyOf($destination) ?? $currency;
         $fee = Settlement::exchange($fee, $currency, $theirs);
@@ -124,7 +126,7 @@ final readonly class Transfers implements Endpoints
         }
         $isAvailable = $charge === null || $charge->isAvailable;
         $transfer = new Record('transfer', Id::make('tr'), $account);
-        $payment = new ReceivedPayment($transfer, $destination, $amount, $currency);
+        $payment = new ReceivedPayment($transfer, $destination, $amount, $currency, is_array($texts['payment_data'] ?? null) ? $texts['payment_data'] : []);
         $transfer->values = [
             'amount' => $amount,
             'amount_reversed' => 0,
@@ -132,7 +134,8 @@ final readonly class Transfers implements Endpoints
             'currency' => $currency,
             'destination' => $destination,
             'destination_payment' => $payment->id,
-            'metadata' => [],
+            'metadata' => $texts['metadata'] ?? [],
+            ...(isset($texts['description']) ? ['description' => $texts['description']] : []),
             'reversals' => new Contents(
                 fn (): array => array_filter($this->library->records('transfer_reversal', $account), fn (Record $reversal): bool => $reversal->text('transfer') === $transfer->id),
                 self::PATH."/{$transfer->id}/reversals",

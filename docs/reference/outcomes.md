@@ -32,7 +32,8 @@ Plan these first. They are used in order, and one that is never used fails the t
 | [A payment method that your account does not have](/guide/payment-methods#all-the-types) | `$stripe->switchesOff('klarna')` |
 | [A rule of Radar](/guide/disputes#rules) | `$stripe->hasRadarRule("Block if :card_country: = 'FR'")` |
 | [A risky payment](/guide/disputes#what-radar-knows) | `$stripe->radarSees(['risk_score' => 80])` |
-| [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('POST', '/v1/forwarding/requests', [...])` |
+| [A card that you forward to another processor](/reference/api/setup#forwards-requests) | `$stripe->forwardsRequests('https://pay.example/charges', '{}')` |
+| [An endpoint the fake does not support](/guide/connection-problems#unsupported-endpoints) | `$stripe->respondTo('GET', '/v1/capital/financing_offers', [...])` |
 
 ## What the customer does
 

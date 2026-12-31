@@ -6,7 +6,6 @@ namespace JonoBuilds\StripeFake;
 
 use Closure;
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 use stdClass;
 
 /**
@@ -22,7 +21,7 @@ final readonly class TopUps implements Deadlines, Endpoints
 {
     private const PATH = '/v1/topups';
 
-    public function __construct(private Library $library, private Events $events, private Balance $balance, private Treasury $treasury, private TreasuryFlows $flows) {}
+    public function __construct(private Library $library, private Events $events, private Balance $balance, private Treasury $treasury, private TreasuryFlows $flows, private Vault $vault) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
     public function routes(): array
@@ -47,24 +46,21 @@ final readonly class TopUps implements Deadlines, Endpoints
         if (isset($given['source'], $given['payment_method'])) {
             throw StripeError::refusedValue('A top-up takes a source or a payment_method, not both.');
         }
-        foreach (['payment_method', 'payment_method_options'] as $name) {
-            if (isset($given[$name])) {
-                throw UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
-            }
-        }
         if (! is_int($given['amount'] ?? null) || $given['amount'] < 1) {
             throw StripeError::notAnInteger('amount');
         }
         if (is_string($given['statement_descriptor'] ?? null) && strlen($given['statement_descriptor']) > 15) {
             throw StripeError::rule('The statement descriptor of a top-up can have 15 characters.', 'statement_descriptor');
         }
+        $method = isset($given['payment_method']) ? $this->method($request) : null;
         $source = is_string($given['source'] ?? null) ? self::bankAccount($given['source']) : null;
+        $method ??= $this->vault->find('pm_usBankAccount_success', $request->account(), Parameters::ofPage($request)); // The bank account in the Dashboard.
         $topUp = $this->library->add(new Record('topup', Id::make('tu'), $request->account(), [
             ...$given,
             'expected_availability_date' => (intdiv(Clock::now(), 86400) + 5) * 86400,
             'initiated_by' => 'user',
             'metadata' => Metadata::merge([], is_array($given['metadata'] ?? null) ? $given['metadata'] : []),
-            'payment_method' => $source === null ? Id::make('pm') : null,
+            'payment_method' => $source === null ? $method->id : null,
             'payment_method_options' => $source === null ? ['us_bank_account' => ['network' => 'ach']] : null,
             'source' => $source,
             'status' => 'pending',
@@ -76,6 +72,17 @@ final readonly class TopUps implements Deadlines, Endpoints
         $this->events->record('topup.created', $topUp);
 
         return new Response(200, $topUp->toArray($version));
+    }
+
+    /** A bank account that nobody has to verify any more. Checked in Stripe test mode on 2026-12-31. */
+    private function method(RecordedRequest $request): PaymentMethod
+    {
+        $params = Parameters::ofPage($request);
+        $method = $this->vault->find($params->required('payment_method'), $request->account(), $params);
+
+        return $method->type() === PaymentTypes::BANK_ACCOUNT && ! $method->isUnverified() && ! $method->isDetached
+            ? $method
+            : throw StripeError::noSuch(400, 'verified bank account', $method->id, 'payment_method');
     }
 
     /**
@@ -182,7 +189,7 @@ final readonly class TopUps implements Deadlines, Endpoints
     /** The money has come, and your platform can use it. */
     public function succeed(string $id): void
     {
-        $topUp = $this->pending($id);
+        $topUp = $this->ofStatus($id, 'pending');
         if (! $this->isCovered($topUp)) {
             throw new StripeFakeException("The financial account that the top-up {$id} comes from does not have this much money.");
         }
@@ -196,20 +203,33 @@ final readonly class TopUps implements Deadlines, Endpoints
         $this->events->record('topup.succeeded', $topUp);
     }
 
+    /**
+     * The money goes back to the bank account that it came from.
+     *
+     * @link https://docs.stripe.com/api/events/types#event_types-topup.reversed
+     */
+    public function reverse(string $id): void
+    {
+        $topUp = $this->ofStatus($id, 'succeeded');
+        $topUp->values['status'] = 'reversed';
+        $this->balance->add(Id::make('txn'), 'topup_reversal', $id, -$topUp->number('amount'), (string) $topUp->text('currency'), $topUp->text('description'), $topUp->account, true, balance: (string) $topUp->text('_balance'));
+        $this->events->record('topup.reversed', $topUp);
+    }
+
     public function fail(string $id, string $code, string $message): void
     {
-        $topUp = $this->pending($id);
+        $topUp = $this->ofStatus($id, 'pending');
         $topUp->values = ['status' => 'failed', 'failure_code' => $code, 'failure_message' => $message] + $topUp->values;
         $this->events->record('topup.failed', $topUp);
     }
 
-    private function pending(string $id): Record
+    private function ofStatus(string $id, string $status): Record
     {
         $topUp = $this->library->onAnyAccount('topup', $id) ?? throw new StripeFakeException("There is no top-up with the ID {$id} in this test.");
 
-        return $topUp->text('status') === 'pending'
+        return $topUp->text('status') === $status
             ? $topUp
-            : throw new StripeFakeException("The status of the top-up {$id} is {$topUp->text('status')}. It would have to be pending.");
+            : throw new StripeFakeException("The status of the top-up {$id} is {$topUp->text('status')}. It would have to be {$status}.");
     }
 
     private function find(string $id, RecordedRequest $request): Record

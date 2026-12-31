@@ -416,6 +416,7 @@ final class PaymentIntent
             'last_payment_error' => $this->lastError($version),
             'latest_charge' => $this->latestCharge?->id,
             'livemode' => false,
+            'managed_payments' => ['enabled' => false],
             'metadata' => (object) $this->metadata,
             'next_action' => $this->nextAction,
             'on_behalf_of' => $this->terms->onBehalfOf,
