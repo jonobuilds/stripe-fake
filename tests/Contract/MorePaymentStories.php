@@ -57,7 +57,7 @@ final class MorePaymentStories
                 }
             },
             ]),
-            ...(Version::isBefore('2023-10-16') ? [] : ['bring the 3D Secure of another provider' => function (Story $story): void {
+            'bring the 3D Secure of another provider' => function (Story $story): void {
                 $brought = ['version' => '2.2.0', 'cryptogram' => 'AAABBBCCCDDDEEEFFFAAABBBCCC=', 'transaction_id' => '99c0085f-da72-4500-ba6c-ed712f2ef08a', 'electronic_commerce_indicator' => '05'];
                 foreach (['whole' => $brought, 'without the cryptogram' => ['cryptogram' => null], 'without the version' => ['version' => null], 'without the transaction' => ['transaction_id' => null]] as $step => $given) {
                     $given = array_filter($given + $brought, fn (?string $value): bool => $value !== null);
@@ -68,7 +68,6 @@ final class MorePaymentStories
                 }
                 self::pay($story, 'and asked for as well', self::card(['three_d_secure' => $brought, 'request_three_d_secure' => 'any']));
             },
-            ]),
             'options for each type of payment method' => function (Story $story): void {
                 $types = ['klarna' => ['preferred_locale' => 'en-GB'], 'paypal' => ['preferred_locale' => 'en-GB', 'reference' => 'A1'], 'customer_balance' => ['funding_type' => 'bank_transfer'], 'oxxo' => ['expires_after_days' => 2], 'wechat_pay' => ['client' => 'web'], 'p24' => ['tos_shown_and_accepted' => 'true'], 'sofort' => ['preferred_language' => 'de'], 'bancontact' => ['preferred_language' => 'fr'], 'ideal' => ['setup_future_usage' => 'off_session'], 'sepa_debit' => ['setup_future_usage' => 'off_session'], 'card' => ['request_three_d_secure' => 'any'], 'us_bank_account' => ['verification_method' => 'instant'], 'afterpay_clearpay' => ['reference' => 'A1']];
                 foreach ($types as $type => $options) {
