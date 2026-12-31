@@ -44,7 +44,7 @@ It works with Pest 3, 4 and 5. Pest finds the plugin by itself, and Laravel need
 
 In PHPUnit, add the `JonoBuilds\StripeFake\PHPUnit\CleansUpStripeFake` trait to your test case.
 
-Tests in [other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`). [JavaScript](https://jonobuilds.github.io/stripe-fake/guide/javascript), [Python](https://jonobuilds.github.io/stripe-fake/guide/python), [Ruby](https://jonobuilds.github.io/stripe-fake/guide/ruby), [Go](https://jonobuilds.github.io/stripe-fake/guide/go) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust) have a helper that starts it for your tests. That is experimental.
+Tests in [other languages](https://jonobuilds.github.io/stripe-fake/guide/other-languages) can use the fake too, through a [local server](https://jonobuilds.github.io/stripe-fake/guide/local-server) from npm (`npx stripe-fake`) or in [Docker](https://jonobuilds.github.io/stripe-fake/guide/docker). [JavaScript](https://jonobuilds.github.io/stripe-fake/guide/javascript), [Python](https://jonobuilds.github.io/stripe-fake/guide/python), [Ruby](https://jonobuilds.github.io/stripe-fake/guide/ruby), [Go](https://jonobuilds.github.io/stripe-fake/guide/go) and [Rust](https://jonobuilds.github.io/stripe-fake/guide/rust) have a helper that starts it for your tests. That is experimental.
 
 ## Usage
 
@@ -157,7 +157,7 @@ The fake never guesses. A request that it does not support fails the test and is
 
 ## Updating
 
-The [changelog](https://jonobuilds.github.io/stripe-fake/reference/changelog) lists what each release changed, and the [upgrade guide](https://jonobuilds.github.io/stripe-fake/guide/upgrade) shows which tests can need a change. Until 1.0, Composer only moves to the next minor version when you ask for it, such as with `composer require --dev jonobuilds/stripe-fake:^0.15`.
+The [changelog](https://jonobuilds.github.io/stripe-fake/reference/changelog) lists what each release changed, and the [upgrade guide](https://jonobuilds.github.io/stripe-fake/guide/upgrade) shows which tests can need a change. Until 1.0, Composer only moves to the next minor version when you ask for it, such as with `composer require --dev jonobuilds/stripe-fake:^0.16`.
 
 ## Contributing
 

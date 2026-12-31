@@ -9,19 +9,91 @@ The newest release is at the top. Before you update, read the [upgrade guide](/g
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
-## Not released yet {#next}
+## 0.16.0 {#v0-16-0}
+
+31 December 2026 · npm 0.7.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.15.0...v0.16.0)
+
+stripe-fake 0.16.0 helps you find mistakes that a normal test misses: webhooks that come twice or out of order, customers who keep access that they should have lost, and fields that disappear in a newer API version. The local server gets a control panel in the browser and a Docker image, and JavaScript, Python, Ruby and Go get helpers of their own.
+
+Most tests that pass on 0.15.0 need no change. The [upgrade guide](/guide/upgrade) shows the ones that can, such as tests that read an invoice with more than ten lines.
 
 ### New
 
+**Webhooks and access**
+
+- **Webhooks that repeat, change order or stop halfway**, with `webhooksArrive()` and `mayBeInterrupted()`. [Read the guide](/guide/webhooks#repeated-events-and-other-orders).
+- **Who still has access** through trials, failed renewals, cancellations, refunds and disputes, in one call to `checkAccess()`. [Read the guide](/guide/access).
+- **What your webhooks lose in another API version**, with `webhookUpgrade()`. [Read the guide](/guide/webhooks#upgrading-the-version-of-your-endpoint).
+- **Three more events**: `customer.tax_id.updated`, `topup.reversed` and `customer.source.expiring`. `customEvent()` also takes the ID of an object that the fake has.
+
+**Your own products and prices**
+
+- **The real IDs of your prices work in every test.** `stripe-fake copy-catalogue` copies products and prices from a Stripe sandbox to a file, and `hasCatalogue()` loads it. [Read the guide](/guide/products#your-own-products-and-prices).
+
 **Local server**
 
+- **A control panel in the browser.** See each webhook with the answer of your application, send it again, and make renewals and declined cards happen. [Read the guide](/guide/control-panel).
 - **A Docker image**, for Docker Compose and GitHub Actions. [Read the guide](/guide/docker).
 - **Other computers can reach the server** with `--host`, and `--url` says where a browser finds it. [Read the guide](/guide/local-server#starting-the-server).
 - **The server starts before your application** also when the name in `--forward-to` does not exist yet.
 
+**Other languages**
+
+- **Helpers for [JavaScript and TypeScript](/guide/javascript), [Python](/guide/python), [Ruby](/guide/ruby) and [Go](/guide/go)**, with the same methods as the one for Rust. They start the server, give each test a Stripe of its own, and check for problems at the end. They are experimental.
+
+**Payments and billing**
+
+- **Tax amounts that you counted yourself**, on the lines of an invoice. [Read the guide](/guide/invoices#your-own-taxes).
+- **More on invoices and subscriptions**: products described in prices and lines, tax on shipping, previews of pausing and resuming, and test clocks for customers who exist already.
+- **More on payments**: Radar sessions with `radarSession()`, mandates for a single payment, custom payment methods, and texts on transfers.
+- **Checked tax IDs and reversed top-ups**, with [`verifyTaxId()`](/reference/api/later#verify-tax-id) and [`topUp()->reverses()`](/reference/api/later#top-up-reverses).
+- **Cards sent to another payment processor**, with `/v1/forwarding/requests` and [`forwardsRequests()`](/reference/api/setup#forwards-requests).
+- **About 150 more fields that `expand` takes**, and [older paths](/reference/endpoints#older-paths) such as `/v1/charges/{id}/refund`.
+
+**Documentation**
+
+- New pages about [Laravel Cashier](/guide/cashier), [Rust](/guide/rust) and [every test card](/guide/test-cards), and an [upgrade guide](/guide/upgrade).
+
+An endpoint of the local server with the version 2023-08-16 got events in a wrong version when `webhooksHaveVersion()` named an older one. It gets its own now ([#86](https://github.com/jonobuilds/stripe-fake/pull/86)).
+
+For the local server, all of this needs version 0.7.0 or later of the npm package. The Rust crate has not changed.
+
 ### Answers that are different
 
-- On the local server, the `url` of a file has the name that your program used for the server, such as `localhost`, instead of always `127.0.0.1`. The addresses of pages have not changed.
+**Lists inside an object** ([#89](https://github.com/jonobuilds/stripe-fake/pull/89))
+
+- **A list inside an object has ten entries at most**, such as `lines` of an invoice. `has_more` says that there are others. Until now, all of them were there.
+
+**Billing and customers** ([#89](https://github.com/jonobuilds/stripe-fake/pull/89))
+
+- A customer has at most five tax IDs. The sixth is refused.
+- A list of invoices refuses a few expansions that Stripe only allows on a single invoice, and `application` expands to an object.
+- A credit note line for a line of the invoice refuses `tax_rates`.
+- Totals include tax amounts of your own, and `shipping_cost` shows its tax.
+- The preview of a paused subscription shows what Stripe charges when it goes on.
+- Customer sessions limit how many saved payment methods they show again.
+- A credit grant without a name has an empty text as its name, not null.
+
+**Payments and events** ([#89](https://github.com/jonobuilds/stripe-fake/pull/89))
+
+- `customer.source.expiring` is sent when time passes the start of the month in which a card expires that a customer has as a source. Payment methods have no such event.
+- Payments, setups, Checkout Sessions and invoice payments have more of Stripe's fields, such as `managed_payments`. A test that compares a whole object sees them.
+- Errors about Radar options, refunds, tokens, statement descriptors and search pages follow Stripe, and errors about invoice lines name the line.
+
+**Requests that stopped the test** ([#89](https://github.com/jonobuilds/stripe-fake/pull/89))
+
+- `/v1/sources` answers with Stripe's error that the Sources API has ended.
+- `client_secret` is ignored when a payment is retrieved with a secret key, and refused when microdeposits are verified.
+
+**Terminal** ([#89](https://github.com/jonobuilds/stripe-fake/pull/89))
+
+- The splash screen of a configuration has to be a file that exists.
+
+**Local server** ([#83](https://github.com/jonobuilds/stripe-fake/pull/83), [#84](https://github.com/jonobuilds/stripe-fake/pull/84))
+
+- `GET /` without a key opens the control panel. It answered 401 before.
+- The `url` of a file has the name that your program used for the server, such as `localhost`, instead of always `127.0.0.1`. The addresses of pages have not changed.
+- In a terminal, the server prints a second line with the address of the panel. A program that reads its output still gets one line.
 
 ## 0.15.0 {#v0-15-0}
 
@@ -29,7 +101,7 @@ The local server has its own version on npm. From 0.11.0 on, it is next to the d
 
 stripe-fake 0.15.0 fills gaps in payments, billing and Connect, and adds payment records and rules of Radar. Issuing, Treasury and accounts made with `/v1/accounts` were compared with Stripe test mode for the first time, and so were payment methods of Japan, Singapore, Australia and France.
 
-Some tests that pass on 0.14.0 can need a change. The [upgrade guide](/guide/upgrade) shows the likely ones, with the code to change. "Answers that are different" below has the full list. Read both before you update, above all if you test refunds for fraud, connected accounts that your application makes, cards from India, PayTo, Issuing or Treasury, or if you count events.
+Some tests that pass on 0.14.0 can need a change. The [upgrade guide](/guide/upgrade#upgrade-0-15) shows the likely ones, with the code to change. "Answers that are different" below has the full list. Read both before you update, above all if you test refunds for fraud, connected accounts that your application makes, cards from India, PayTo, Issuing or Treasury, or if you count events.
 
 ### New
 
