@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
-const CONTRACT_KEYS = ['STRIPE_CONTRACT_TEST_KEY', 'STRIPE_SANDBOX_TEST_KEY'];
+const CONTRACT_KEYS = [
+    'STRIPE_CONTRACT_TEST_KEY', 'STRIPE_SANDBOX_TEST_KEY',
+    'STRIPE_SANDBOX_JP_TEST_KEY', 'STRIPE_SANDBOX_SG_TEST_KEY', 'STRIPE_SANDBOX_AU_TEST_KEY', 'STRIPE_SANDBOX_FR_TEST_KEY',
+];
 
 /** @return array{int, string} The exit code and output of the contract tests, run with this key for every account. */
 function contractTestsWith(?string $key): array

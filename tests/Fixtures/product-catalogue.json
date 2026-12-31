@@ -1,0 +1,932 @@
+[
+ {
+  "name": "header only",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "0"
+  },
+  "errors": {}
+ },
+ {
+  "name": "unknown column",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code,foo\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,x\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "1"
+  },
+  "errors": {}
+ },
+ {
+  "name": "two bad",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\nSKU2,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\nSKU3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,abc,txcd_99999999\r\n,x,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "3",
+   "samples": [
+    {
+     "error_message": "The 'id' column is required and cannot be empty.",
+     "field": "id",
+     "row": "5"
+    },
+    {
+     "error_message": "title is required",
+     "field": "title",
+     "row": "3"
+    },
+    {
+     "error_message": "price must be 'amount CCC', e.g. '15.00 USD'",
+     "field": "price",
+     "row": "4"
+    }
+   ],
+   "success_count": "1"
+  },
+  "errors": {
+   "3": "title: title is required",
+   "4": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "5": "Sample file column 'id' mapped with Mandatory column 'id' found Empty."
+  }
+ },
+ {
+  "name": "prices of an unknown product",
+  "feed": "pricing",
+  "mode": "upsert",
+  "file": "id,price,sale_price\r\nSKU1,3.00 USD,\r\nNOPE,3.00 USD,\r\nSKU1,x,\r\n,3.00 USD,\r\nSKU9,,\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "4",
+   "success_count": "1"
+  },
+  "errors": {
+   "3": "id: Product not found with the given SKU",
+   "4": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "5": "Sample file column 'id' mapped with Mandatory column 'id' found Empty.",
+   "6": "Sample file column 'price' mapped with Mandatory column 'price' found Empty."
+  }
+ },
+ {
+  "name": "byte order mark",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "﻿id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "1"
+  },
+  "errors": {}
+ },
+ {
+  "name": "one bad",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\nSKU2,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "1",
+   "samples": [
+    {
+     "error_message": "title is required",
+     "field": "title",
+     "row": "3"
+    }
+   ],
+   "success_count": "1"
+  },
+  "errors": {
+   "3": "title: title is required"
+  }
+ },
+ {
+  "name": "one product twice",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "1",
+   "samples": [
+    {
+     "error_message": "Duplicate SKU ignored. Only the last occurrence of this SKU in the file is processed.",
+     "field": "id",
+     "row": "2"
+    }
+   ],
+   "success_count": "1"
+  },
+  "errors": {
+   "2": "id: Duplicate SKU ignored. Only the last occurrence of this SKU in the file is processed."
+  }
+ },
+ {
+  "name": "no price column",
+  "feed": "pricing",
+  "mode": "upsert",
+  "file": "id\r\nSKU1\r\n",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "Missing required headers - [price]",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "stock of an unknown product",
+  "feed": "inventory",
+  "mode": "upsert",
+  "file": "id,availability,inventory_quantity\r\nSKU1,in_stock,3\r\nNOPE,in_stock,3\r\nSKU1b,x,-3\r\nSKU1c,,\r\nSKU1d,preorder,1\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "4",
+   "samples": [
+    {
+     "error_message": "Sample file column 'availability' mapped with Mandatory column 'availability' found Empty.",
+     "field": "availability",
+     "row": "5"
+    },
+    {
+     "error_message": "Product not found with the given SKU",
+     "field": "id",
+     "row": "3"
+    }
+   ],
+   "success_count": "1"
+  },
+  "errors": {
+   "3": "id: Product not found with the given SKU",
+   "4": "id: Product not found with the given SKU",
+   "5": "Sample file column 'availability' mapped with Mandatory column 'availability' found Empty.",
+   "6": "id: Product not found with the given SKU"
+  }
+ },
+ {
+  "name": "semicolons",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id;title;description;link;brand;gtin;image_link;condition;google_product_category;availability;inventory_not_tracked;inventory_quantity;price;stripe_product_tax_code\r\nSKU1;Shirt;A shirt;https://example.com/p/1;Acme;3234567890126;https://example.com/1.jpg;new;2271;in_stock;false;5;15.00 USD;txcd_99999999\r\n",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "Missing required headers - [id]",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "no availability column",
+  "feed": "inventory",
+  "mode": "upsert",
+  "file": "id\r\nSKU1\r\n",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "Missing required headers - [availability]",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "tabs",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id\ttitle\tdescription\tlink\tbrand\tgtin\timage_link\tcondition\tgoogle_product_category\tavailability\tinventory_not_tracked\tinventory_quantity\tprice\tstripe_product_tax_code\r\nSKU1\tShirt\tA shirt\thttps://example.com/p/1\tAcme\t3234567890126\thttps://example.com/1.jpg\tnew\t2271\tin_stock\tfalse\t5\t15.00 USD\ttxcd_99999999\r\n",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "MIME_TYPE_MISMATCH: Uploaded file had a detected MIME type of text/tab-separated-values, but a file of MIME type text/csv, text/plain was expected",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "every column",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code,mpn,additional_image_link,video_link,model_3d_link,product_category,age_group,material,length,weight,item_group_id,item_group_title,color,size,size_system,gender,custom_variant_option_name_1,custom_variant_option_value_1,availability_date,expiration_date,sale_price,sale_price_effective_date,third_party_tax_code,tax_behavior,applicable_fees,shipping,shipping_cost_basis,shipping_tax_behavior,free_shipping_threshold,shipping_exclusions,popularity_score,return_rate,product_review_count,product_review_rating,product_reviews,question_and_answer,product_highlight,related_products,product_warning,age_restriction,custom_label_0,delete,disable_checkout\r\nP-t0,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-t151,{x*151},A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-d0,Shirt,,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-d5001,Shirt,{x*5001},https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-l0,Shirt,A shirt,,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-lbad,Shirt,A shirt,nope,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-lftp,Shirt,A shirt,ftp://example.com/a,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-b0,Shirt,A shirt,https://example.com/p/1,,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-b71,Shirt,A shirt,https://example.com/p/1,{x*71},3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-g0,Shirt,A shirt,https://example.com/p/1,Acme,,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-mpn,Shirt,A shirt,https://example.com/p/1,Acme,,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,M1{,*41}\r\nP-gdash,Shirt,A shirt,https://example.com/p/1,Acme,12-34,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-g51,Shirt,A shirt,https://example.com/p/1,Acme,{1*51},https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-mpn71,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,{x*71}{,*41}\r\nP-i0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-ibad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,nope,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-aibad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,nope{,*40}\r\nP-ai11,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,\"https://example.com/0.jpg,https://example.com/1.jpg,https://example.com/2.jpg,https://example.com/3.jpg,https://example.com/4.jpg,https://example.com/5.jpg,https://example.com/6.jpg,https://example.com/7.jpg,https://example.com/8.jpg,https://example.com/9.jpg,https://example.com/10.jpg\"{,*40}\r\nP-vbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,nope,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-mbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,nope,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-c0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-cbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,broken,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-gc0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-gcbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,zzz,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-pc,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,,in_stock,false,5,15.00 USD,txcd_99999999,,,,,A > B,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-age,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,old,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-mat101,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,{x*101},,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-len,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,20,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-lenft,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,20 ft,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-wst,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,2 st,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-wok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,2.5 lb,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-ig71,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,{x*71},,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-igt,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,{x*151},,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-col,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,{x*101},,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-size21,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,xxxxxxxxxxxxxxxxxxxxx,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-sizesys,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,USA,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-gender,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,x,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-cvn,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,Material,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-cvv,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,Oak,,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-av0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-avbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,maybe,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-avpre,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,preorder,false,5,15.00 USD,txcd_99999999{,*42}\r\nP-avdate,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,preorder,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,x,,,,,,,,,,,,,,,,,,,,,,,,\r\nP-exp,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,31/12/2026,,,,,,,,,,,,,,,,,,,,,,,\r\nP-int,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,maybe,5,15.00 USD,txcd_99999999{,*42}\r\nP-inttrue,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,true,5,15.00 USD,txcd_99999999{,*42}\r\nP-intok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,true,,15.00 USD,txcd_99999999{,*42}\r\nP-iq0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,,15.00 USD,txcd_99999999{,*42}\r\nP-iqneg,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,-1,15.00 USD,txcd_99999999{,*42}\r\nP-iqdec,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,1.5,15.00 USD,txcd_99999999{,*42}\r\nP-iqnone,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,,,15.00 USD,txcd_99999999{,*42}\r\nP-p0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,,txcd_99999999{,*42}\r\nP-pnocur,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15,txcd_99999999{,*42}\r\nP-plow,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 usd,txcd_99999999{,*42}\r\nP-pzzz,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 ZZZ,txcd_99999999{,*42}\r\nP-pneg,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,-1.00 USD,txcd_99999999{,*42}\r\nP-p3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.001 USD,txcd_99999999{,*42}\r\nP-pzero,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,0.00 USD,txcd_99999999{,*42}\r\nP-pjpy,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,1500.5 JPY,txcd_99999999{,*42}\r\nP-prev,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,USD 15.00,txcd_99999999{,*42}\r\nP-sphigh,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,20.00 USD,,,,,,,,,,,,,,,,,,,,,,\r\nP-spbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,x,,,,,,,,,,,,,,,,,,,,,,\r\nP-speur,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,10.00 EUR,,,,,,,,,,,,,,,,,,,,,,\r\nP-spdate,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,10.00 USD,2025-12-01,,,,,,,,,,,,,,,,,,,,,\r\nP-spdonly,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,2025-12-01/2025-12-15,,,,,,,,,,,,,,,,,,,,,\r\nP-spdrev,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,10.00 USD,2025-12-15/2025-12-01,,,,,,,,,,,,,,,,,,,,,\r\nP-tax0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD{,*43}\r\nP-taxbad,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,zzz{,*42}\r\nP-taxunk,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_00000001{,*42}\r\nP-tp,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,foo:1,,,,,,,,,,,,,,,,,,,,\r\nP-tpok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,anrok:1,,,,,,,,,,,,,,,,,,,,\r\nP-tb,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,x,,,,,,,,,,,,,,,,,,,\r\nP-fee,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,US:CA,,,,,,,,,,,,,,,,,,\r\nP-feeok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,US:CA:Bag:0.25 USD,,,,,,,,,,,,,,,,,,\r\nP-feebasis,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,US:CA:Bag:0.25 USD:x,,,,,,,,,,,,,,,,,,\r\nP-sh,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL,,,,,,,,,,,,,,,,,\r\nP-shok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL:Std:3-5:0.00 USD,,,,,,,,,,,,,,,,,\r\nP-shspeed,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL:Std:x:0.00 USD,,,,,,,,,,,,,,,,,\r\nP-shzz,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,ZZ:ALL:Std:3-5:0.00 USD,,,,,,,,,,,,,,,,,\r\nP-shprice,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL:Std:3-5:x,,,,,,,,,,,,,,,,,\r\nP-sh4,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL:Std:0.00 USD,,,,,,,,,,,,,,,,,\r\nP-scb,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,,,,,,,,,,,,,,\r\nP-stb,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,,,,,,,,,,,,,\r\nP-fst,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL,,,,,,,,,,,,,,\r\nP-fstsvc,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,US:ALL:Std:3-5:0.00 USD,,,US:ALL:Nope:50.00 USD,,,,,,,,,,,,,,\r\nP-se,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,US,,,,,,,,,,,,,\r\nP-pop,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,6,,,,,,,,,,,,\r\nP-rr,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,101,,,,,,,,,,,\r\nP-prc,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,-1,,,,,,,,,,\r\nP-prcnorating,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,3,,,,,,,,,,\r\nP-prr,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,3,6,,,,,,,,,\r\nP-prrx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,,,,,,,\r\nP-prev_,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,,,,,,\r\nP-prev9,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\"[{\"\"title\"\":\"\"a\"\",\"\"content\"\":\"\"b\"\",\"\"rating\"\":9}]\",,,,,,,,\r\nP-qa,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\"[{\"\"q\"\":\"\"a\"\"}]\",,,,,,,\r\nP-hl,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,,,,\r\nP-rel,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,foo:SKU1,,,,,\r\nP-relself,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,upsell:P-relself,,,,,\r\nP-reldup,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\"upsell:A,cross_sell:A\",,,,,\r\nP-pw,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,foo:bar,,,,\r\nP-ar,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,-1,,,\r\nP-arx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,\r\nP-cl,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*40}{x*101},,\r\nP-del,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*41}maybe,\r\nP-delok,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,,txcd_99999999{,*41}true,\r\nP-dc,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}x\r\n{x*101},Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nbad id!,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\nok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999{,*42}\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "81",
+   "samples": [
+    {
+     "error_message": "title is required",
+     "field": "title",
+     "row": "2"
+    },
+    {
+     "error_message": "title must be at most 150 characters",
+     "field": "title",
+     "row": "3"
+    },
+    {
+     "error_message": "description is required",
+     "field": "description",
+     "row": "4"
+    },
+    {
+     "error_message": "description must be at most 5000 characters",
+     "field": "description",
+     "row": "5"
+    },
+    {
+     "error_message": "link is required",
+     "field": "link",
+     "row": "6"
+    },
+    {
+     "error_message": "link must start with http:// or https://",
+     "field": "link",
+     "row": "7"
+    },
+    {
+     "error_message": "brand must be at most 70 characters",
+     "field": "brand",
+     "row": "10"
+    },
+    {
+     "error_message": "mpn is required when gtin is missing or blank",
+     "field": "mpn",
+     "row": "11"
+    },
+    {
+     "error_message": "gtin must be numeric",
+     "field": "gtin",
+     "row": "13"
+    }
+   ],
+   "success_count": "28"
+  },
+  "errors": {
+   "2": "title: title is required",
+   "3": "title: title must be at most 150 characters",
+   "4": "description: description is required",
+   "5": "description: description must be at most 5000 characters",
+   "6": "link: link is required",
+   "7": "link: link must start with http:// or https://",
+   "8": "link: link must start with http:// or https://",
+   "10": "brand: brand must be at most 70 characters",
+   "11": "mpn: mpn is required when gtin is missing or blank",
+   "13": "gtin: gtin must be numeric",
+   "14": "gtin: gtin must be at most 50 characters; gtin: The gtin provided is not a valid global standard number.",
+   "15": "mpn: mpn must be at most 70 characters",
+   "16": "image_link: image_link is required",
+   "17": "image_link: image_link must start with http:// or https://",
+   "18": "additional_image_link: additional_image_link URL 1 must start with http:// or https://",
+   "20": "video_link: video_link must start with http:// or https://",
+   "21": "model_3d_link: model_3d_link must start with http:// or https://",
+   "23": "condition: condition must be one of: new, refurbished, used",
+   "24": "product_category: product_category is required when google_product_category is missing or blank",
+   "27": "age_group: age_group must be one of: newborn, infant, toddler, kids, adult",
+   "28": "material: material must be at most 100 characters",
+   "29": "length: length must be '<number> cm' or '<number> in'",
+   "30": "length: length must be '<number> cm' or '<number> in'",
+   "31": "weight: weight must be '<number> lb|oz|g|kg'",
+   "33": "item_group_id: item_group_id must be at most 70 characters",
+   "35": "color: color must be at most 100 characters",
+   "36": "size: size must be at most 20 characters",
+   "37": "size_system: size_system must be a 2-letter country code",
+   "38": "gender: gender must be one of: male, female, unisex",
+   "39": "custom_variant_option_value_1: custom_variant_option_value_1 is required when custom_variant_option_name_1 is provided",
+   "40": "custom_variant_option_name_1: custom_variant_option_name_1 is required when custom_variant_option_value_1 is provided",
+   "41": "availability: availability is required",
+   "42": "availability: availability must be one of: in_stock, out_of_stock, preorder, backorder",
+   "43": "availability_date: availability_date is required when availability is 'preorder'",
+   "44": "availability_date: availability_date must be YYYY-MM-DD",
+   "45": "expiration_date: expiration_date must be YYYY-MM-DD",
+   "47": "inventory_quantity: inventory_quantity must be blank when inventory_not_tracked is true",
+   "49": "inventory_quantity: inventory_quantity is required when inventory_not_tracked is false",
+   "50": "inventory_quantity: inventory_quantity must be a non-negative integer",
+   "52": "inventory_quantity: inventory_quantity is required when inventory_not_tracked is false",
+   "53": "price: price is required",
+   "54": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "55": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "56": "price: price currency ZZZ is not supported",
+   "57": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "58": "price: price has more decimal places than USD supports (2)",
+   "60": "price: price has more decimal places than JPY supports (0)",
+   "61": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "63": "sale_price: sale_price must be 'amount CCC', e.g. '12.99 USD'",
+   "65": "sale_price_effective_date: sale_price_effective_date must be 'YYYY-MM-DD/YYYY-MM-DD'",
+   "69": "stripe_product_tax_code: stripe_product_tax_code should have txcd_ prefix",
+   "70": "stripe_product_tax_code: stripe_product_tax_code is invalid",
+   "71": "third_party_tax_code: third_party_tax_code provider must be one of: anrok, sphere",
+   "73": "tax_behavior: tax_behavior must be one of: inclusive, exclusive",
+   "74": "applicable_fees: entry 1 must be 'CC:region:fee_label:amount CCC'",
+   "76": "applicable_fees: entry 1 fee_basis 'x' must be 'per_item' or 'per_order'",
+   "77": "shipping: entry 1 must be either 'CC:delivery_option:service:speed_range:amount CCC' or 'CC:delivery_option:service:amount CCC'",
+   "79": "shipping: speed_range 'x' in entry 1 must be 'min-max' days",
+   "80": "validation: Invalid country code",
+   "81": "shipping: price 'x' in entry 1 must be 'amount CCC'",
+   "83": "shipping_cost_basis: shipping_cost_basis must be one of: per_order, per_item",
+   "84": "shipping_tax_behavior: shipping_tax_behavior must be one of: inclusive, exclusive",
+   "85": "free_shipping_threshold: entry 1 must be 'CC:region:service:amount CCC'",
+   "87": "shipping_exclusions: entry 1 must be 'CC:delivery_area' or 'CC:delivery_area:service'",
+   "88": "popularity_score: popularity_score must be between 0 and 5",
+   "89": "return_rate: return_rate must be between 0 and 100",
+   "90": "product_review_count: product_review_count must be a non-negative integer",
+   "91": "product_review_rating: product_review_rating is required when product_review_count > 0",
+   "92": "product_review_rating: product_review_rating must be between 1 and 5",
+   "93": "product_review_rating: product_review_rating must be between 1 and 5",
+   "94": "product_reviews: product_reviews must be valid JSON",
+   "95": "product_reviews: entry 1 rating must be an integer between 1 and 5",
+   "96": "question_and_answer: entry 1 a is required",
+   "97": "product_highlight: product_highlight must be valid JSON",
+   "98": "related_products: entry 1 relationship_type 'foo' must be one of: upsell, cross_sell, substitute, accessory",
+   "99": "related_products: entry 1 target_product_id must not be the same as the product's own id",
+   "100": "related_products: related_products must not contain duplicate target_product_id (each related product can only be specified once)",
+   "101": "product_warning: entry 1 type 'foo' must be one of: legal_disclaimer, safety_warning, prop_65",
+   "102": "age_restriction: age_restriction must be a non-negative integer",
+   "104": "custom_label_0: custom_label_0 must be 100 characters or fewer",
+   "108": "id: id must be at most 100 characters"
+  }
+ },
+ {
+  "name": "few columns",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title\r\nQ1,x\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "1",
+   "samples": [
+    {
+     "error_message": "image_link is required",
+     "field": "image_link",
+     "row": "2"
+    },
+    {
+     "error_message": "inventory_quantity is required when inventory_not_tracked is false",
+     "field": "inventory_quantity",
+     "row": "2"
+    },
+    {
+     "error_message": "product_category is required when google_product_category is missing or blank",
+     "field": "product_category",
+     "row": "2"
+    },
+    {
+     "error_message": "availability is required",
+     "field": "availability",
+     "row": "2"
+    },
+    {
+     "error_message": "mpn is required when gtin is missing or blank",
+     "field": "mpn",
+     "row": "2"
+    },
+    {
+     "error_message": "link is required",
+     "field": "link",
+     "row": "2"
+    },
+    {
+     "error_message": "price is required",
+     "field": "price",
+     "row": "2"
+    },
+    {
+     "error_message": "description is required",
+     "field": "description",
+     "row": "2"
+    }
+   ],
+   "success_count": "0"
+  },
+  "errors": {
+   "2": "description: description is required; link: link is required; mpn: mpn is required when gtin is missing or blank; image_link: image_link is required; product_category: product_category is required when google_product_category is missing or blank; availability: availability is required; inventory_quantity: inventory_quantity is required when inventory_not_tracked is false; price: price is required"
+  }
+ },
+ {
+  "name": "uppercase header",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "ID,TITLE,DESCRIPTION,LINK,BRAND,GTIN,IMAGE_LINK,CONDITION,GOOGLE_PRODUCT_CATEGORY,AVAILABILITY,INVENTORY_NOT_TRACKED,INVENTORY_QUANTITY,PRICE,STRIPE_PRODUCT_TAX_CODE\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "1"
+  },
+  "errors": {}
+ },
+ {
+  "name": "an open quote",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n\"unclosed,1,2\n",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "Invalid format, not a valid CSV",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "a short row",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\nSKU5,Only\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "1",
+   "samples": [
+    {
+     "error_message": "product_category is required when google_product_category is missing or blank",
+     "field": "product_category",
+     "row": "3"
+    },
+    {
+     "error_message": "image_link is required",
+     "field": "image_link",
+     "row": "3"
+    },
+    {
+     "error_message": "availability is required",
+     "field": "availability",
+     "row": "3"
+    },
+    {
+     "error_message": "description is required",
+     "field": "description",
+     "row": "3"
+    },
+    {
+     "error_message": "link is required",
+     "field": "link",
+     "row": "3"
+    },
+    {
+     "error_message": "price is required",
+     "field": "price",
+     "row": "3"
+    },
+    {
+     "error_message": "mpn is required when gtin is missing or blank",
+     "field": "mpn",
+     "row": "3"
+    },
+    {
+     "error_message": "inventory_quantity is required when inventory_not_tracked is false",
+     "field": "inventory_quantity",
+     "row": "3"
+    }
+   ],
+   "success_count": "1"
+  },
+  "errors": {
+   "3": "description: description is required; link: link is required; mpn: mpn is required when gtin is missing or blank; image_link: image_link is required; product_category: product_category is required when google_product_category is missing or blank; availability: availability is required; inventory_quantity: inventory_quantity is required when inventory_not_tracked is false; price: price is required"
+  }
+ },
+ {
+  "name": "all bad",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "1",
+   "samples": [
+    {
+     "error_message": "title is required",
+     "field": "title",
+     "row": "2"
+    }
+   ],
+   "success_count": "0"
+  },
+  "errors": {
+   "2": "title: title is required"
+  }
+ },
+ {
+  "name": "promotions",
+  "feed": "promotion",
+  "mode": "upsert",
+  "file": "promotion_id,title,active_period,benefit_type,percent_off,target_selection,application_type,link,amount_off,minimum_order_amount,promotion_code,target_ids,excluded_ids,target_item_group_ids,delete\r\nR-ok,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\nR-t0,,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\nR-t151,{x*151},2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\nR-link,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,nope,,,,,,,\r\nR-ap0,Sale,,percent_off,20,all_products,automatic,,,,,,,,\r\nR-apdate,Sale,2026-05-01/2026-06-01,percent_off,20,all_products,automatic,,,,,,,,\r\nR-apone,Sale,2026-05-01T00:00:00Z,percent_off,20,all_products,automatic,,,,,,,,\r\nR-aprev,Sale,2027-05-01T00:00:00Z/2026-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\nR-appast,Sale,2020-05-01T00:00:00Z/2020-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\nR-bt0,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,,20,all_products,automatic,,,,,,,,\r\nR-btx,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,x,20,all_products,automatic,,,,,,,,\r\nR-po0,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,,all_products,automatic,,,,,,,,\r\nR-po101,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,101,all_products,automatic,,,,,,,,\r\nR-podec,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,1.5,all_products,automatic,,,,,,,,\r\nR-pozero,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,0,all_products,automatic,,,,,,,,\r\nR-ao0,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,amount_off,,all_products,automatic,,,,,,,,\r\nR-aox,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,amount_off,,all_products,automatic,,x,,,,,,\r\nR-aook,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,amount_off,,all_products,automatic,,10.00 USD,,,,,,\r\nR-aoboth,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,amount_off,20,all_products,automatic,,10.00 USD,,,,,,\r\nR-moa,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,x,,,,,\r\nR-fs,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,free_shipping,,all_products,automatic,,,,,,,,\r\nR-fsok,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,free_shipping,,all_products,promotion_code,,,,FREE-1,,,,\r\nR-ts0,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,,automatic,,,,,,,,\r\nR-tsx,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,x,automatic,,,,,,,,\r\nR-tsnone,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,specific_products,automatic,,,,,,,,\r\nR-tsall,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,ok,,,\r\nR-tsunk,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,specific_products,automatic,,,,,NOPE9,,,\r\nR-tsok,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,specific_products,automatic,,,,,SKU1,,,\r\nR-tsex,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,specific_products,automatic,,,,,,SKU1,,\r\nR-tsgrp,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,specific_products,automatic,,,,,,,NOPEG,\r\nR-at0,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,,,,,,,,,\r\nR-atx,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,x,,,,,,,,\r\nR-pc0,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,promotion_code,,,,,,,,\r\nR-pc21,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,promotion_code,,,,xxxxxxxxxxxxxxxxxxxxx,,,,\r\nR-pcsp,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,promotion_code,,,,a b,,,,\r\nR-pcauto,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,ABC,,,,\r\nR-del,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,maybe\r\nR-delok,,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,true\r\n,Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\n{x*101},Sale,2026-05-01T00:00:00Z/2027-12-15T23:59:59Z,percent_off,20,all_products,automatic,,,,,,,,\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "29",
+   "samples": [
+    {
+     "error_message": "Sample file column 'title' mapped with Mandatory column 'title' found Empty.",
+     "field": "title",
+     "row": "3"
+    },
+    {
+     "error_message": "Sample file column 'active_period' mapped with Mandatory column 'active_period' found Empty.",
+     "field": "active_period",
+     "row": "6"
+    },
+    {
+     "error_message": "Sample file column 'benefit_type' mapped with Mandatory column 'benefit_type' found Empty.",
+     "field": "benefit_type",
+     "row": "11"
+    },
+    {
+     "error_message": "Sample file column 'target_selection' mapped with Mandatory column 'target_selection' found Empty.",
+     "field": "target_selection",
+     "row": "24"
+    },
+    {
+     "error_message": "Sample file column 'application_type' mapped with Mandatory column 'application_type' found Empty.",
+     "field": "application_type",
+     "row": "32"
+    },
+    {
+     "error_message": "Sample file column 'title' mapped with Mandatory column 'title' found Empty.",
+     "field": "title",
+     "row": "39"
+    },
+    {
+     "error_message": "Sample file column 'promotion_id' mapped with Mandatory column 'promotion_id' found Empty.",
+     "field": "promotion_id",
+     "row": "40"
+    },
+    {
+     "error_message": "title must be at most 150 characters",
+     "field": "title",
+     "row": "4"
+    },
+    {
+     "error_message": "link must start with http:// or https://",
+     "field": "link",
+     "row": "5"
+    },
+    {
+     "error_message": "active_period start and end must be valid ISO 8601 timestamps",
+     "field": "active_period",
+     "row": "7"
+    }
+   ],
+   "success_count": "11"
+  },
+  "errors": {
+   "3": "Sample file column 'title' mapped with Mandatory column 'title' found Empty.",
+   "4": "title: title must be at most 150 characters",
+   "5": "link: link must start with http:// or https://",
+   "6": "Sample file column 'active_period' mapped with Mandatory column 'active_period' found Empty.",
+   "7": "active_period: active_period start and end must be valid ISO 8601 timestamps",
+   "8": "active_period: active_period must be 'ISO8601_TIMESTAMP/ISO8601_TIMESTAMP'",
+   "9": "active_period: active_period start must be before end",
+   "11": "Sample file column 'benefit_type' mapped with Mandatory column 'benefit_type' found Empty.",
+   "12": "benefit_type: benefit_type must be one of: percent_off, amount_off, free_shipping; percent_off: percent_off must be blank when benefit_type is not percent_off",
+   "13": "percent_off: percent_off is required when benefit_type is percent_off",
+   "14": "percent_off: percent_off must be an integer between 0 and 100",
+   "15": "percent_off: percent_off must be an integer between 0 and 100",
+   "17": "amount_off: amount_off is required when benefit_type is amount_off",
+   "18": "amount_off: amount_off must be 'amount CCC', e.g. '10.00 USD'",
+   "20": "percent_off: percent_off must be blank when benefit_type is not percent_off",
+   "21": "minimum_order_amount: minimum_order_amount must be 'amount CCC', e.g. '50.00 USD'",
+   "22": "promotion_code: promotion_code is required when benefit_type is free_shipping",
+   "24": "Sample file column 'target_selection' mapped with Mandatory column 'target_selection' found Empty.",
+   "25": "target_selection: target_selection must be one of: all_products, specific_products",
+   "26": "target_ids: target_ids, target_item_group_ids, excluded_ids, or excluded_item_group_ids is required when target_selection is specific_products",
+   "27": "target_ids: target_ids must be blank when target_selection is all_products",
+   "32": "Sample file column 'application_type' mapped with Mandatory column 'application_type' found Empty.",
+   "33": "application_type: application_type must be one of: automatic, promotion_code",
+   "34": "promotion_code: promotion_code is required when application_type is promotion_code",
+   "35": "promotion_code: promotion_code must be at most 20 characters",
+   "36": "promotion_code: promotion_code must contain only letters (A-Z, a-z), digits (0-9), hyphens (-), and underscores (_)",
+   "39": "Sample file column 'title' mapped with Mandatory column 'title' found Empty.",
+   "40": "Sample file column 'promotion_id' mapped with Mandatory column 'promotion_id' found Empty.",
+   "41": "promotion_id: promotion_id must be at most 100 characters"
+  }
+ },
+ {
+  "name": "replacing all",
+  "feed": "product",
+  "mode": "replace",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nONLY,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "1"
+  },
+  "errors": {}
+ },
+ {
+  "name": "a picture",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "{89}PNG\r\n\u001a\n0000",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "MIME_TYPE_MISMATCH: Uploaded file had a detected MIME type of image/png, but a file of MIME type text/csv, text/plain was expected",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "deleting an unknown product",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,delete\r\nNEVERWAS,true\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "1"
+  },
+  "errors": {}
+ },
+ {
+  "name": "blank line",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code\r\nSKU1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n\r\nS7,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999\r\n",
+  "status": "succeeded",
+  "details": {
+   "success_count": "2"
+  },
+  "errors": {}
+ },
+ {
+  "name": "every column again",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code,sale_price,sale_price_effective_date,expiration_date,delete,product_reviews,question_and_answer,product_highlight,related_products,product_warning,free_shipping_threshold,shipping_exclusions,shipping,applicable_fees,custom_label_4,custom_label_5,custom_variant_option_name_3,third_party_tax_code,popularity_score,return_rate,product_review_count,product_review_rating,age_restriction,length,weight,width,height,size_system,availability_date,video_link\r\nQ-gcheck,Shirt,A shirt,https://example.com/p/1,Acme,3234567890127,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-g8,Shirt,A shirt,https://example.com/p/1,Acme,12345670,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-g12,Shirt,A shirt,https://example.com/p/1,Acme,036000291452,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-g14,Shirt,A shirt,https://example.com/p/1,Acme,00012345600012,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-g10,Shirt,A shirt,https://example.com/p/1,Acme,0306406152,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-g5,Shirt,A shirt,https://example.com/p/1,Acme,12345,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-p0dec,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-p1dec,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.5 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-pcomma,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,\"1,500.00 USD\",txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-pnospace,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-pdot,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,.5 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-pjpyok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,1500 JPY,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-pkwd,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,1.500 KWD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-phuge,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,999999999999.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-pspaces,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5, 15.00 USD ,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-sp3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,1.001 USD,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-spz,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,1.00 ZZZ,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-sp0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,0.00 USD,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-spd13,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,5.00 USD,2025-13-01/2025-12-15,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-exp30,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,2026-02-30,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-exppast,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,2020-02-20,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-delTRUE,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,TRUE,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-intTRUE,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,TRUE,,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-cNEW,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,NEW,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-avcase,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,In_Stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-notrackblank,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-iqx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,x,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rv0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,[],,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rvobj,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,{},,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rvnorating,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,\"[{\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\"}]\",,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rvnotitle,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,\"[{\"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}]\",,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rvnocontent,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,\"[{\"\"title\"\": \"\"a\"\", \"\"rating\"\": 5}]\",,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rvtitle,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,\"[{\"\"title\"\": \"\"{a*151}\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}]\",,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rvcontent,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,\"[{\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"{b*1001}\"\", \"\"rating\"\": 5}]\",,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-rv31,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,\"[{\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}, {\"\"title\"\": \"\"a\"\", \"\"content\"\": \"\"b\"\", \"\"rating\"\": 5}]\",,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-qnoq,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,\"[{\"\"a\"\":\"\"x\"\"}]\",,,,,,,,,,,,,,,,,,,,,,,\r\nQ-qlong,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,\"[{\"\"q\"\": \"\"{a*1001}\"\", \"\"a\"\": \"\"b\"\"}]\",,,,,,,,,,,,,,,,,,,,,,,\r\nQ-along,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,\"[{\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"{b*1001}\"\"}]\",,,,,,,,,,,,,,,,,,,,,,,\r\nQ-qa31,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,\"[{\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}, {\"\"q\"\": \"\"a\"\", \"\"a\"\": \"\"b\"\"}]\",,,,,,,,,,,,,,,,,,,,,,,\r\nQ-qajson,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,x,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-qaobj,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,{},,,,,,,,,,,,,,,,,,,,,,,\r\nQ-hlobj,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,{},,,,,,,,,,,,,,,,,,,,,,\r\nQ-hlnum,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,[1],,,,,,,,,,,,,,,,,,,,,,\r\nQ-hllong,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,\"[\"\"{x*151}\"\"]\",,,,,,,,,,,,,,,,,,,,,,\r\nQ-hl31,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,\"[\"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\", \"\"x\"\"]\",,,,,,,,,,,,,,,,,,,,,,\r\nQ-hlempty,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,\"[\"\"\"\"]\",,,,,,,,,,,,,,,,,,,,,,\r\nQ-rel11,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,\"upsell:Z0,upsell:Z1,upsell:Z2,upsell:Z3,upsell:Z4,upsell:Z5,upsell:Z6,upsell:Z7,upsell:Z8,upsell:Z9,upsell:Z10\",,,,,,,,,,,,,,,,,,,,,\r\nQ-relform,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,upsell,,,,,,,,,,,,,,,,,,,,,\r\nQ-pwform,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,foo,,,,,,,,,,,,,,,,,,,,\r\nQ-pwlong,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,prop_65:{x*1001},,,,,,,,,,,,,,,,,,,,\r\nQ-fstp,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,US:ALL:Std:x,,,,,,,,,,,,,,,,,,,\r\nQ-sezz,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,ZZ:ALL,,,,,,,,,,,,,,,,,,\r\nQ-shlower,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,us:ALL:Std:1.00 USD,,,,,,,,,,,,,,,,,\r\nQ-shregion,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,US:XX:Std:1.00 USD,,,,,,,,,,,,,,,,,\r\nQ-shgb,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,GB:SW1:Std:1.00 USD,,,,,,,,,,,,,,,,,\r\nQ-sh2nd,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,\"US:ALL:Std:1.00 USD,US\",,,,,,,,,,,,,,,,,\r\nQ-shnosvc,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,US:ALL::1.00 USD,,,,,,,,,,,,,,,,,\r\nQ-feezz,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,ZZ:ALL:Bag:1.00 USD,,,,,,,,,,,,,,,,\r\nQ-feep,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,US:CA:Bag:x,,,,,,,,,,,,,,,,\r\nQ-feelabel,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,US:CA::1.00 USD,,,,,,,,,,,,,,,,\r\nQ-cl4,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,{x*101},,,,,,,,,,,,,,,\r\nQ-cl5,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,{x*101},,,,,,,,,,,,,,\r\nQ-cv3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,A,,,,,,,,,,,,,\r\nQ-tpform,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,anrok,,,,,,,,,,,,\r\nQ-tplong,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,anrok:{x*121},,,,,,,,,,,,\r\nQ-tp2,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,,,,,,,,,,,,,,,,,foo:1,,,,,,,,,,,,\r\nQ-tpsph,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,sphere:x,,,,,,,,,,,,\r\nQ-popx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,x,,,,,,,,,,,\r\nQ-rrx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,x,,,,,,,,,,\r\nQ-rrneg,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,-1,,,,,,,,,,\r\nQ-prcx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,x,,,,,,,,,\r\nQ-prc0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,0,4,,,,,,,,\r\nQ-prralone,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,4,,,,,,,,\r\nQ-ardec,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,1.5,,,,,,,\r\nQ-lennosp,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,20cm,,,,,,\r\nQ-len0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,0 cm,,,,,,\r\nQ-wneg,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,-1 kg,,,,,\r\nQ-wid,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,x,,,,\r\nQ-hei,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,x,,,\r\nQ-ssl,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,us,,\r\nQ-sszz,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,ZZ,,\r\nQ-two,,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-four,,A shirt,,{x*71},3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-tspace,  ,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-preok,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,preorder,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,2027-02-24,\r\nQ-avdx,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,x,\r\nQ-lempty,Shirt,A shirt,https://,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-lspace,Shirt,A shirt,https://exa mple.com/a b,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-llong,Shirt,A shirt,{x*2001},Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,\r\nQ-vftp,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,,,,,,,,,,,,,,,,,,,,,,,,,,,ftp://a.com\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "58",
+   "samples": [
+    {
+     "error_message": "The gtin provided is not a valid global standard number.",
+     "field": "gtin",
+     "row": "2"
+    },
+    {
+     "error_message": "price must be 'amount CCC', e.g. '15.00 USD'",
+     "field": "price",
+     "row": "10"
+    },
+    {
+     "error_message": "sale_price has more decimal places than USD supports (2)",
+     "field": "sale_price",
+     "row": "17"
+    },
+    {
+     "error_message": "sale_price currency ZZZ is not supported",
+     "field": "sale_price",
+     "row": "18"
+    },
+    {
+     "error_message": "condition must be one of: new, refurbished, used",
+     "field": "condition",
+     "row": "25"
+    },
+    {
+     "error_message": "availability must be one of: in_stock, out_of_stock, preorder, backorder",
+     "field": "availability",
+     "row": "26"
+    }
+   ],
+   "success_count": "32"
+  },
+  "errors": {
+   "2": "gtin: The gtin provided is not a valid global standard number.",
+   "6": "gtin: The gtin provided is not a valid global standard number.",
+   "7": "gtin: The gtin provided is not a valid global standard number.",
+   "10": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "11": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "12": "price: price must be 'amount CCC', e.g. '15.00 USD'",
+   "17": "sale_price: sale_price has more decimal places than USD supports (2)",
+   "18": "sale_price: sale_price currency ZZZ is not supported",
+   "25": "condition: condition must be one of: new, refurbished, used",
+   "26": "availability: availability must be one of: in_stock, out_of_stock, preorder, backorder",
+   "30": "product_reviews: product_reviews must be a JSON array",
+   "31": "product_reviews: entry 1 rating is required",
+   "32": "product_reviews: entry 1 title is required",
+   "33": "product_reviews: entry 1 content is required",
+   "34": "product_reviews: entry 1 title must be at most 150 characters",
+   "35": "product_reviews: entry 1 content must be at most 1000 characters",
+   "36": "product_reviews: product_reviews must have at most 30 entries",
+   "37": "question_and_answer: entry 1 q is required",
+   "38": "question_and_answer: entry 1 q must be at most 1000 characters",
+   "39": "question_and_answer: entry 1 a must be at most 1000 characters",
+   "40": "question_and_answer: question_and_answer must have at most 30 entries",
+   "41": "question_and_answer: question_and_answer must be valid JSON",
+   "42": "question_and_answer: question_and_answer must be a JSON array",
+   "43": "product_highlight: product_highlight must be a JSON array",
+   "45": "product_highlight: entry 1 must be at most 150 characters",
+   "46": "product_highlight: product_highlight must have at most 30 entries",
+   "47": "product_highlight: entry 1 must not be blank",
+   "48": "related_products: related_products must have at most 10 entries, got 11",
+   "49": "related_products: entry 1 must be of format 'relationship_type:target_product_id'",
+   "50": "product_warning: entry 1 must be in format 'type:message'",
+   "51": "product_warning: entry 1 message must be at most 1000 characters",
+   "52": "free_shipping_threshold: price_threshold 'x' in entry 1 must be 'amount CCC'",
+   "54": "validation: Invalid country code",
+   "56": "shipping: postal code 'SW1' in entry 1 can only be used with country code 'US', got 'GB'",
+   "57": "shipping: entry 2 must be either 'CC:delivery_option:service:speed_range:amount CCC' or 'CC:delivery_option:service:amount CCC'",
+   "59": "validation: Invalid country code",
+   "60": "applicable_fees: fee_amount 'x' must be 'amount CCC'",
+   "62": "custom_label_4: custom_label_4 must be 100 characters or fewer",
+   "64": "custom_variant_option_value_3: custom_variant_option_value_3 is required when custom_variant_option_name_3 is provided; custom_variant_option_name_3: custom_variant_option_name_3 and custom_variant_option_value_3 require custom_variant_option_name_2 and custom_variant_option_value_2 to be defined first",
+   "65": "third_party_tax_code: third_party_tax_code must be in format 'provider:tax_code'",
+   "66": "third_party_tax_code: anrok product_id must be at most 120 characters",
+   "67": "third_party_tax_code: third_party_tax_code provider must be one of: anrok, sphere",
+   "68": "third_party_tax_code: sphere tax_code format is invalid",
+   "71": "return_rate: return_rate must be between 0 and 100",
+   "76": "length: length must be '<number> cm' or '<number> in'",
+   "78": "weight: weight must be '<number> lb|oz|g|kg'",
+   "79": "width: width must be '<number> cm' or '<number> in'",
+   "80": "height: height must be '<number> cm' or '<number> in'",
+   "81": "validation: Invalid country code",
+   "82": "validation: Invalid country code",
+   "83": "title: title is required; price: price is required",
+   "84": "title: title is required; link: link is required; brand: brand must be at most 70 characters; price: price is required",
+   "85": "title: title is required",
+   "87": "availability_date: availability_date must be YYYY-MM-DD",
+   "88": "link: link must start with http:// or https://",
+   "89": "link: link must start with http:// or https://",
+   "90": "link: link must start with http:// or https://",
+   "91": "video_link: video_link must start with http:// or https://"
+  }
+ },
+ {
+  "name": "stock after the products went",
+  "feed": "inventory",
+  "mode": "upsert",
+  "file": "id,availability,inventory_quantity,availability_date\r\nP-mpn,x,3,\r\nP-pc,preorder,1,\r\nP-wok,in_stock,-3,\r\nP-tpok,in_stock,x,\r\nP-shok,in_stock,,\r\nP-ai11,preorder,1,x\r\nP-feeok,in_stock,2,\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "7",
+   "samples": [
+    {
+     "error_message": "Product not found with the given SKU",
+     "field": "id",
+     "row": "2"
+    }
+   ],
+   "success_count": "0"
+  },
+  "errors": {
+   "2": "id: Product not found with the given SKU",
+   "3": "id: Product not found with the given SKU",
+   "4": "id: Product not found with the given SKU",
+   "5": "id: Product not found with the given SKU",
+   "6": "id: Product not found with the given SKU",
+   "7": "id: Product not found with the given SKU",
+   "8": "id: Product not found with the given SKU"
+  }
+ },
+ {
+  "name": "prices after the products went",
+  "feed": "pricing",
+  "mode": "upsert",
+  "file": "id,price,sale_price,sale_price_effective_date\r\nP-mpn,3.00 USD,x,\r\nP-pc,3.001 USD,,\r\nP-wok,3.00 USD,5.00 USD,x\r\nP-tpok,3.00 ZZZ,,\r\nP-shok,3.00 USD,,\r\nP-shok,4.00 USD,,\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "6",
+   "samples": [
+    {
+     "error_message": "Product not found with the given SKU",
+     "field": "id",
+     "row": "2"
+    }
+   ],
+   "success_count": "0"
+  },
+  "errors": {
+   "2": "id: Product not found with the given SKU",
+   "3": "id: Product not found with the given SKU",
+   "4": "id: Product not found with the given SKU",
+   "5": "id: Product not found with the given SKU",
+   "6": "id: Product not found with the given SKU",
+   "7": "id: Product not found with the given SKU"
+  }
+ },
+ {
+  "name": "shipping and tax codes",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "id,title,description,link,brand,gtin,image_link,condition,google_product_category,availability,inventory_not_tracked,inventory_quantity,price,stripe_product_tax_code,third_party_tax_code,shipping,shipping_exclusions\r\nK0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK2,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK4,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK5,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK6,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK7,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK8,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK9,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK10,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nK11,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,\r\nT-s1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:P0000000,,\r\nT-s2,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:10040,,\r\nT-s3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:txcd_99999999,,\r\nT-s4,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:prod_1,,\r\nT-s5,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:goods,,\r\nT-s6,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:goods.general,,\r\nT-s7,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:01-01-01,,\r\nT-s8,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,,sphere:TPP,,\r\nH0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,GB:LND:Std:1.00 GBP,\r\nH1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,FR:75:Std:1.00 EUR,\r\nH2,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,FR:75C:Std:1.00 EUR,\r\nH3,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,GB:SW1A 1AA:Std:1.00 GBP,\r\nH4,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,DE:10115:Std:1.00 EUR,\r\nH5,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,US:94*:Std:1.00 USD,\r\nH6,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,US:94*-95*:Std:1.00 USD,\r\nH7,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,US:9:Std:1.00 USD,\r\nH8,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,US:xx-yy:Std:1.00 USD,\r\nH9,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,US:ALL:Std:5-3:1.00 USD,\r\nE0,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,GB:SW1\r\nE1,Shirt,A shirt,https://example.com/p/1,Acme,3234567890126,https://example.com/1.jpg,new,2271,in_stock,false,5,15.00 USD,txcd_99999999,,,US:ALL:Nope\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "12",
+   "samples": [
+    {
+     "error_message": "sphere tax_code format is invalid",
+     "field": "third_party_tax_code",
+     "row": "14"
+    },
+    {
+     "error_message": "postal code '75' in entry 1 can only be used with country code 'US', got 'FR'",
+     "field": "shipping",
+     "row": "23"
+    },
+    {
+     "error_message": "postal code '75C' in entry 1 can only be used with country code 'US', got 'FR'",
+     "field": "shipping",
+     "row": "24"
+    },
+    {
+     "error_message": "postal code 'SW1A 1AA' in entry 1 can only be used with country code 'US', got 'GB'",
+     "field": "shipping",
+     "row": "25"
+    }
+   ],
+   "success_count": "20"
+  },
+  "errors": {
+   "14": "third_party_tax_code: sphere tax_code format is invalid",
+   "16": "third_party_tax_code: sphere tax_code format is invalid",
+   "17": "third_party_tax_code: sphere tax_code format is invalid",
+   "18": "third_party_tax_code: sphere tax_code format is invalid",
+   "19": "third_party_tax_code: sphere tax_code format is invalid",
+   "20": "third_party_tax_code: sphere tax_code format is invalid",
+   "21": "third_party_tax_code: sphere tax_code format is invalid",
+   "23": "shipping: postal code '75' in entry 1 can only be used with country code 'US', got 'FR'",
+   "24": "shipping: postal code '75C' in entry 1 can only be used with country code 'US', got 'FR'",
+   "25": "shipping: postal code 'SW1A 1AA' in entry 1 can only be used with country code 'US', got 'GB'",
+   "26": "shipping: postal code '10115' in entry 1 can only be used with country code 'US', got 'DE'",
+   "32": "shipping_exclusions: postal code 'SW1' in entry 1 can only be used with country code 'US', got 'GB'"
+  }
+ },
+ {
+  "name": "stock",
+  "feed": "inventory",
+  "mode": "upsert",
+  "file": "id,availability,inventory_quantity,availability_date\r\nK0,x,3,\r\nK1,preorder,1,\r\nK2,in_stock,-3,\r\nK3,in_stock,x,\r\nK4,in_stock,,\r\nK5,preorder,1,x\r\nK6,in_stock,2,\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "4",
+   "samples": [
+    {
+     "error_message": "availability must be one of: in_stock, out_of_stock, preorder, backorder",
+     "field": "availability",
+     "row": "2"
+    },
+    {
+     "error_message": "availability_date is required when availability is 'preorder'",
+     "field": "availability_date",
+     "row": "3"
+    },
+    {
+     "error_message": "inventory_quantity must be a non-negative integer",
+     "field": "inventory_quantity",
+     "row": "4"
+    },
+    {
+     "error_message": "availability_date must be YYYY-MM-DD",
+     "field": "availability_date",
+     "row": "7"
+    }
+   ],
+   "success_count": "3"
+  },
+  "errors": {
+   "2": "availability: availability must be one of: in_stock, out_of_stock, preorder, backorder",
+   "3": "availability_date: availability_date is required when availability is 'preorder'",
+   "4": "inventory_quantity: inventory_quantity must be a non-negative integer",
+   "7": "availability_date: availability_date must be YYYY-MM-DD"
+  }
+ },
+ {
+  "name": "empty",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "The uploaded file is empty. Please upload a file with data.",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "text",
+  "feed": "product",
+  "mode": "upsert",
+  "file": "hello world",
+  "status": "failed",
+  "details": {
+   "code": null,
+   "failure_message": "Missing required headers - [id]",
+   "type": "cannot_proceed"
+  },
+  "errors": {}
+ },
+ {
+  "name": "prices",
+  "feed": "pricing",
+  "mode": "upsert",
+  "file": "id,price,sale_price,sale_price_effective_date\r\nK7,3.00 USD,x,\r\nK8,3.001 USD,,\r\nK9,3.00 USD,5.00 USD,x\r\nK10,3.00 ZZZ,,\r\nK11,3.00 USD,5.001 USD,\r\n",
+  "status": "succeeded_with_errors",
+  "details": {
+   "error_count": "5",
+   "success_count": "0"
+  },
+  "errors": {
+   "2": "sale_price: sale_price must be 'amount CCC', e.g. '12.99 USD'",
+   "3": "price: price has more decimal places than USD supports (2)",
+   "4": "sale_price_effective_date: sale_price_effective_date must be 'YYYY-MM-DD/YYYY-MM-DD'",
+   "5": "price: price currency ZZZ is not supported",
+   "6": "sale_price: sale_price has more decimal places than USD supports (2)"
+  }
+ }
+]

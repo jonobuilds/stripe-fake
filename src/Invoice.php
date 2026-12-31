@@ -61,6 +61,12 @@ final class Invoice
 
     public ?string $footer = null;
 
+    /** @var list<mixed>|null Those of the customer, each with a name and a value. */
+    public ?array $customFields = null;
+
+    /** @var array<array-key, mixed>|null How the customer wants to see the tax. */
+    public ?array $rendering = null;
+
     public ?string $statementDescriptor = null;
 
     /** @var array<array-key, mixed> */
@@ -810,7 +816,7 @@ final class Invoice
             'collection_method' => $this->collectionMethod,
             'created' => $this->created,
             'currency' => $this->currency,
-            'custom_fields' => null,
+            'custom_fields' => $this->customFields,
             ...($isDraft || $this->customerThen === [] ? $this->customerNow() : $this->customerThen),
             'customer_tax_ids' => $isDraft ? $this->taxIdsNow() : $this->taxIdsThen,
             'default_payment_method' => $this->defaultPaymentMethod,
@@ -846,7 +852,7 @@ final class Invoice
             'post_payment_credit_notes_amount' => $this->creditedAfter,
             'pre_payment_credit_notes_amount' => $this->creditedBefore,
             'receipt_number' => null,
-            'rendering' => null,
+            'rendering' => $this->rendering === null ? null : $this->rendering + ['pdf' => ['page_size' => 'auto'], 'template_version' => null],
             'shipping_cost' => $this->shippingCost,
             'shipping_details' => $this->shippingDetails,
             'starting_balance' => $this->startingBalance(),

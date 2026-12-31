@@ -32,8 +32,8 @@ final readonly class PageAddresses
         'https://stripe-fake.invalid/bank_transfers/' => '/bank_transfers/',
     ];
 
-    /** What opens with the secret key only, so it is no page. */
-    private const WITH_KEY = ['https://files.stripe.com/v1/files/' => '/v1/files/'];
+    /** What is no page: files for a program, of which the second opens with the secret key only. */
+    private const OTHERS = ['https://stripeusercontent.com/files/' => '/files/', 'https://files.stripe.com/v1/files/' => '/v1/files/'];
 
     /** @var array<string, string> */
     private array $changes;
@@ -42,7 +42,7 @@ final readonly class PageAddresses
     public function __construct(?string $server = null)
     {
         $changes = [];
-        foreach ($server === null ? [] : self::PATHS + self::WITH_KEY as $stripe => $path) {
+        foreach ($server === null ? [] : self::PATHS + self::OTHERS as $stripe => $path) {
             $changes[self::inJson($stripe)] = self::inJson($server.$path);
         }
         $this->changes = $changes;

@@ -23,6 +23,19 @@ final class Tree
     }
 
     /**
+     * Whether there is anything, null too.
+     *
+     * @param  array<array-key, mixed>  $values
+     */
+    public static function has(array $values, string $path): bool
+    {
+        $names = explode('.', $path);
+        $last = array_pop($names);
+
+        return array_key_exists($last, $names === [] ? $values : self::map($values, implode('.', $names)));
+    }
+
+    /**
      * @param  array<array-key, mixed>  $values
      * @return array<array-key, mixed>
      */

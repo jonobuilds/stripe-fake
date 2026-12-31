@@ -148,6 +148,18 @@ final readonly class RecordedRequest
     }
 
     /**
+     * The same request with other names for what it is about.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $params
+     */
+    public function translated(string $path, array $params): self
+    {
+        return new self($this->method, $path, $params, $this->headers, $this->idempotencyKey, $this->configuredRetries, $this->wouldHaveAutomaticIdempotencyKey, $this->uploads, $this->contents);
+    }
+
+    /**
      * @internal
      *
      * @param  array<string, mixed>  $params  Those that the request does not have itself.

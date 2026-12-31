@@ -154,7 +154,7 @@ it('asks for the name that a payment link asks for', function () {
 it('says that an event was not sent, when it is one that the fake builds', function () {
     $built = '';
     foreach (glob(dirname(__DIR__, 2).'/src/*.php') ?: [] as $file) {
-        $built .= basename($file) === 'Events.php' || preg_match('/^(object|record|endpoint|sigma)-/', basename($file)) === 1 ? '' : file_get_contents($file);
+        $built .= in_array(basename($file), ['Events.php', 'ThinChanges.php', 'event-types.php'], true) || preg_match('/^(object|record|endpoint|sigma)-/', basename($file)) === 1 ? '' : file_get_contents($file);
     }
     $types = array_filter((new ReflectionClass(Event::class))->getConstants(), fn (mixed $type): bool => is_string($type) && str_contains($type, '.') && str_contains($built, "'{$type}'"));
     expect($types)->not->toBeEmpty();
