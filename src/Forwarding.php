@@ -67,6 +67,7 @@ final class Forwarding implements Endpoints
             'replacements' => $given['replacements'] ?? [],
             'url' => $url,
             'payment_method' => $method->id,
+            'config' => $given['config'] ?? null, // Only before 2024-04-10.
             'request_context' => ['destination_duration' => 0, 'destination_ip_address' => '192.0.2.1'],
             'request_details' => [
                 'body' => is_string($given['request']['body'] ?? null) ? $given['request']['body'] : '',

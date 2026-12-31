@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
 use JonoBuilds\StripeFake\StripeFake;
+use JonoBuilds\StripeFake\Tests\Version;
 
 beforeEach(function () {
     onlySince('2023-10-16');
@@ -13,7 +14,7 @@ beforeEach(function () {
         'url' => 'https://pay.test/charge',
         'request' => ['headers' => [['name' => 'Authorization', 'value' => 'Bearer secret'], ['name' => 'X-Order', 'value' => '7']], 'body' => '{"number":""}'],
         'replacements' => ['card_number'],
-    ], []);
+    ] + (Version::isBefore('2024-04-10') ? ['config' => 'fwdcfg_1'] : []), []);
 });
 
 afterEach(function () {
@@ -24,13 +25,14 @@ afterEach(function () {
 it('forwards a card to another processor', function () {
     $this->fake->forwardsRequests('https://pay.test/charge', '{"id":"ch_7"}', 201, ['X-Trace' => 'abc']);
 
-    $sent = ($this->forward)(['metadata' => ['order' => '7']]);
+    $metadata = Version::isBefore('2024-10-28.acacia') ? [] : ['order' => '7'];
+    $sent = ($this->forward)(array_filter(['metadata' => $metadata]));
 
     expect($sent->object)->toBe('forwarding.request')
         ->and($sent->response_details->toArray())->toBe(['body' => '{"id":"ch_7"}', 'headers' => [['name' => 'X-Trace', 'value' => 'abc']], 'status' => 201])
         ->and($sent->request_details->headers[0]->value)->toBe('[REDACTED]')
         ->and($sent->request_details->headers[1]->value)->toBe('7')
-        ->and(stripe()->request('get', "/v1/forwarding/requests/{$sent->id}", [], [])->metadata->toArray())->toBe(['order' => '7'])
+        ->and(stripe()->request('get', "/v1/forwarding/requests/{$sent->id}", [], [])->toArray()['metadata'] ?? [])->toBe($metadata)
         ->and(stripe()->request('get', '/v1/forwarding/requests', [], [])->data)->toHaveCount(1);
 });
 
