@@ -38,8 +38,11 @@ final class PaymentMethod
     /** The wallet that held the card: apple_pay, google_pay or null. */
     public ?string $wallet = null;
 
-    /** The bank that the customer named, for fpx. */
+    /** The bank that the customer named, such as for fpx, or how they pay with naver_pay. */
     public ?string $bank = null;
+
+    /** The network that the customer wants for a card with several. */
+    public ?string $preferredNetwork = null;
 
     /** What the customer agreed to when it was saved. */
     public ?string $mandate = null;
@@ -206,7 +209,7 @@ final class PaymentMethod
     public function sharedWith(string $account): self
     {
         $shared = new self($this->testCard, $account, $this->billingDetails);
-        foreach (['bank', 'connected', 'expiryMonth', 'expiryYear', 'holder', 'isChecked', 'isVerified', 'renewedAs', 'wallet'] as $name) {
+        foreach (['bank', 'connected', 'expiryMonth', 'expiryYear', 'holder', 'isChecked', 'isVerified', 'preferredNetwork', 'renewedAs', 'wallet'] as $name) {
             $shared->{$name} = $this->{$name};
         }
         $shared->setUpBefore = $this->setUpFor ?? $this->setUpBefore; // "The cloned PaymentMethod inherits the setup performed on your platform account."
@@ -276,6 +279,18 @@ final class PaymentMethod
     }
 
     /**
+     * Who pays with it. The tax ID for a boleto is in the details of the boleto only. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @return array<string, mixed>
+     */
+    public function billing(ApiVersion $version): array
+    {
+        $details = $this->billingDetails->toArray($version);
+
+        return array_key_exists('tax_id', $details) && $this->type() === 'boleto' ? [...$details, 'tax_id' => null] : $details;
+    }
+
+    /**
      * As a confirmation token shows it, before there is a payment method.
      *
      * @return array<string, mixed>
@@ -295,7 +310,7 @@ final class PaymentMethod
         return Specification::only('payment_method', [
             'id' => $this->id,
             'object' => 'payment_method',
-            'billing_details' => $this->billingDetails->toArray($version),
+            'billing_details' => $this->billing($version),
             $this->type() => match (true) {
                 $this->presented !== null => $this->presented->method($this),
                 PaymentTypes::isDebit($this->type()) => TestBankAccounts::method($this),
@@ -342,6 +357,8 @@ final class PaymentMethod
     private function card(): array
     {
         [$brand, $last4, $funding, $country] = TestCards::details($this->testCard);
+        $networks = TestCards::networks($this->testCard);
+        $shown = in_array($this->preferredNetwork, $networks, true) ? (string) $this->preferredNetwork : $networks[0]; // Checked in Stripe test mode on 2026-12-30.
         $check = $this->isChecked ? 'pass' : 'unchecked';
 
         return [
@@ -360,11 +377,11 @@ final class PaymentMethod
                 'setup_attempt' => $this->generatedBy->setupAttempt,
             ],
             'last4' => $this->renewedAs ?? $last4,
-            'networks' => ['available' => TestCards::networks($this->testCard), 'preferred' => null],
+            'networks' => ['available' => $networks, 'preferred' => $this->preferredNetwork === null || in_array($this->preferredNetwork, $networks, true) ? $this->preferredNetwork : 'invalid_preference'],
             'three_d_secure_usage' => ['supported' => TestCards::is3ds($this->testCard)],
             'wallet' => $this->inWallet(),
             // The specification names three brands differently here.
-            'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$brand] ?? $brand,
+            'display_brand' => ['amex' => 'american_express', 'diners' => 'diners_club', 'unionpay' => 'union_pay'][$shown] ?? $shown,
             'regulated_status' => 'unregulated',
         ];
     }

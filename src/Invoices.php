@@ -628,7 +628,7 @@ final readonly class Invoices implements Deadlines, Endpoints
         }
         $invoice->bankTransfer = PaymentTypes::transferOfInvoice($settings, $invoice->bankTransfer);
         $invoice->billingOptions = BillingOptions::read($settings, $invoice->billingOptions, $invoice->currency, $invoice->isSent(), isSubscription: false);
-        $invoice->cardOptions = PaymentTypes::cardOfInvoice($settings, ['request_three_d_secure'], $invoice->cardOptions);
+        $invoice->cardOptions = PaymentTypes::cardOfInvoice($settings, $invoice->cardOptions, isSubscription: false);
         $invoice->taxRates = $this->taxRates->read($params, 'default_tax_rates', $request->account(), $invoice->taxRates);
         $invoice->automaticTax = $this->taxRates->automatic($params, $invoice->automaticTax);
         if ($params->has('on_behalf_of') || $params->has('automatic_tax')) {

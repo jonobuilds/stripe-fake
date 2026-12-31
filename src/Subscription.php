@@ -32,7 +32,7 @@ final class Subscription
     /** @var array<string, array<string, mixed>> How it wants to be paid with other types. */
     public array $billingOptions = [];
 
-    /** @var array<string, mixed>|null How a card is used for its invoices. */
+    /** @var array<string, mixed>|null What payment_settings says about the card, such as when to ask for 3D Secure. */
     public ?array $cardOptions = null;
 
     /** What happens when the trial ends and there is no card. */
@@ -1019,7 +1019,7 @@ final class Subscription
             'on_behalf_of' => $this->shared->onBehalfOf,
             'pause_collection' => $this->pausedCollection,
             'payment_settings' => [
-                'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions === null ? null : $this->cardOptions + ['network' => null])),
+                'payment_method_options' => BillingOptions::show($this->billingOptions, PaymentTypes::optionsOfInvoice($this->bankTransfer, $this->cardOptions, isSubscription: true)),
                 'payment_method_types' => $this->paymentMethodTypes,
                 'save_default_payment_method' => $this->saveDefaultPaymentMethod,
             ],

@@ -18,6 +18,7 @@ The fake fails the test when your code uses an endpoint or parameter that it doe
 - Multicapture or a raised hold for a [shared payment token](/guide/shared-payments) of an AI agent, for the same reason.
 - Bank accounts and cards other than [Stripe's test ones](https://docs.stripe.com/testing), so that no real number ends up in a test.
 - `payment_method_options[card][moto]` for payments by phone or post, and a card saved with `usage=single_use`. Stripe refuses both unless it has allowed them for your account.
+- 3D Secure without a payment that ends as `abandoned` or `informational`. Stripe does not document when that happens, and no test card does it.
 - An active mandate for a [card from India](/guide/saved-cards#cards-from-india), which lets your application charge the card without the customer. Stripe's test card for India only gets a mandate that stays `pending`, so nothing shows what an active one does.
 - Saving `crypto` with `usage=on_session`. Stripe does not document it.
 - What Klarna makes of `on_demand` and `subscriptions`. Stripe does not show it.
@@ -109,6 +110,7 @@ Most of the fake was compared with Stripe test mode, on every [API version that 
 - [payment methods that open a page](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) after the customer has gone there, for [some of them](/reference/unconfirmed#payment-methods-that-open-a-page)
 - `boleto`, `promptpay`, `sequra` and `swish`, direct debits in New Zealand and bank transfers in Mexican pesos, because Stripe refused them in every account used for the comparison
 - refunds of payments by `konbini` and of bank transfers in yen, because Stripe asks the customer by email and does not send such emails from a sandbox
+- refunds that expire, and the tax that a payment with a calculation records, because Stripe calculates only a few taxes a day in a sandbox
 - refunds that fail later, for other payments than by card, and refunds of money that a customer left with you
 - connecting an account that exists already, after its owner agreed, and installing Stripe Apps
 - what Stripe finds in the identity document of a custom account

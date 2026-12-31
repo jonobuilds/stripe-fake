@@ -62,19 +62,55 @@ final readonly class PaymentTypes
      * @param  string|null  $namedBy  The parameter that named them, or null when that was left to Stripe.
      * @param  array<string, array<string, mixed>>  $wanted  By type.
      * @param  list<string>|null  $allowed  What allowed_payment_method_types said, with those that are switched off.
+     * @param  list<string>|null  $excluded  What excluded_payment_method_types said.
+     * @param  string|null  $configuration  Your settings that offer them, when no request named the types.
      */
-    public function __construct(public array $types = [self::CARD], public ?string $namedBy = null, private array $wanted = [], public ?array $allowed = null) {}
+    public function __construct(
+        public array $types = [self::CARD],
+        public ?string $namedBy = null,
+        private array $wanted = [],
+        public ?array $allowed = null,
+        public ?array $excluded = null,
+        public ?string $configuration = null,
+    ) {}
 
-    /** What a payment with a card can say about how the card is used. The other options are about the capture. */
-    private const CARD_USE = [
-        'network' => ['amex', 'cartes_bancaires', 'diners', 'discover', 'eftpos_au', 'girocard', 'interac', 'jcb', 'link', 'mastercard', 'unionpay', 'unknown', 'visa'],
-        'request_three_d_secure' => ['any', 'automatic', 'challenge'],
-        'setup_credential_usage' => self::USAGES,
-        'stored_credential_usage' => self::USAGES,
-    ];
+    /**
+     * With what your settings offer.
+     *
+     * @param  list<string>|null  $types  Null for the default configuration, for which the fake takes it that it offers what the application uses.
+     */
+    public function offered(string $configuration, ?array $types): self
+    {
+        $namedBy = $types === null ? null : MethodConfigurations::NAMED;
 
-    /** @link https://docs.stripe.com/payments/cards/save-and-reuse#choose-the-credential-usage-type */
-    private const USAGES = ['installment', 'recurring', 'unscheduled'];
+        return (new self($types ?? [self::CARD], $namedBy, $this->wanted, null, $this->excluded, $configuration))->without($this->excluded);
+    }
+
+    /**
+     * Without those that a request leaves out. Link goes with cards.
+     *
+     * @param  list<string>|null  $excluded
+     */
+    public function without(?array $excluded): self
+    {
+        $gone = in_array(self::CARD, $excluded ?? [], true) ? [...$excluded, RedirectMethods::LINK] : $excluded ?? [];
+        // One that was left out before comes back.
+        $types = $this->namedBy === null && ! in_array(self::CARD, $this->types, true) ? [self::CARD, ...$this->types] : $this->types;
+
+        return new self(array_values(array_diff($types, $gone)), $this->namedBy, $this->wanted, $this->allowed, $excluded, $this->configuration);
+    }
+
+    /** With one more thing that a request wants from a type. */
+    public function wanting(string $type, string $option, mixed $value): self
+    {
+        return new self($this->types, $this->namedBy, [...$this->wanted, $type => [...$this->wanted[$type] ?? [], $option => $value]], $this->allowed, $this->excluded, $this->configuration);
+    }
+
+    /** @return array{id: string, parent: null}|null */
+    public function configurationDetails(): ?array
+    {
+        return $this->configuration === null ? null : ['id' => $this->configuration, 'parent' => null];
+    }
 
     public static function isSwitchedOff(string $type): bool
     {
@@ -141,7 +177,7 @@ final readonly class PaymentTypes
     {
         $name = self::parameter($params);
         if ($name === null) {
-            return (new self)->with($params);
+            return (new self)->with($params, $kind);
         }
         $types = $params->isEmpty($name) ? [] : array_values(array_unique($params->strings($name)));
         if ($types === []) {
@@ -167,88 +203,60 @@ final readonly class PaymentTypes
             throw StripeError::allTypesSwitchedOff();
         }
 
-        return (new self($types, $name, allowed: $allowed))->with($params);
+        return (new self($types, $name, allowed: $allowed))->with($params, $kind);
     }
 
-    /** With what a later request wants instead, which leaves the other options of a card as they are. Checked in Stripe test mode on 2026-12-30. Stripe ignores the options of a type that the payment does not take. */
-    public function with(Parameters $params): self
+    /**
+     * With what a later request wants. Stripe ignores the options of a type that the payment does not take.
+     *
+     * @param  'payment'|'setup'  $kind
+     */
+    public function with(Parameters $params, string $kind = 'payment'): self
     {
         if (! $params->has('payment_method_options')) {
             return $this;
         }
-        $given = $params->nested('payment_method_options', [self::CARD, self::PRESENT, self::INTERAC, self::BANK_ACCOUNT, self::CASH, self::ACSS, ...array_filter(RedirectMethods::types(), fn (string $type): bool => RedirectMethods::optionNames($type) !== [])]);
-        $wanted = $this->wanted;
-        if ($given->has(self::CARD)) {
-            $card = $given->nested(self::CARD, ['request_incremental_authorization', 'request_multicapture', 'request_overcapture', 'mandate_options', 'setup_future_usage', ...array_keys(self::CARD_USE)]);
-            foreach (['request_incremental_authorization', 'request_multicapture', 'request_overcapture'] as $name) {
-                $wanted[self::CARD][$name] = $card->oneOf($name, ['if_available', 'never']) ?? $wanted[self::CARD][$name] ?? null;
-            }
-            foreach (self::CARD_USE as $name => $values) {
-                $wanted[self::CARD][$name] = $card->choice($name, $values) ?? $wanted[self::CARD][$name] ?? null;
-            }
-            $wanted[self::CARD]['mandate_options'] = IndianMandate::read($card) ?? $wanted[self::CARD]['mandate_options'] ?? null;
-            if ($card->isEmpty('setup_future_usage')) {
-                unset($wanted[self::CARD]['setup_future_usage']);
-            } elseif ($card->has('setup_future_usage')) {
-                $wanted[self::CARD]['setup_future_usage'] = $card->choice('setup_future_usage', ['none', 'off_session', 'on_session']);
-            }
-            if ($card->string('request_overcapture') === 'if_available' && ! ChargeLimits::allowsOvercapture()) { // How much more depends on the card, its country and what your business sells.
-                throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available before the test names your limit with allowsOvercapture()');
-            }
+        $wanted = MethodOptions::read($params, $kind, $this->wanted);
+        $given = $params->nested('payment_method_options', null);
+        if (($wanted[self::CARD]['request_overcapture'] ?? null) === 'if_available' && ! ChargeLimits::allowsOvercapture()) { // How much more depends on the card, its country and what your business sells.
+            throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available before the test names your limit with allowsOvercapture()');
         }
-        if ($given->has(self::PRESENT)) {
-            $present = $given->nested(self::PRESENT, ['capture_method', 'request_extended_authorization', 'request_incremental_authorization_support', 'routing']);
-            $wanted[self::PRESENT] = ['capture_method' => $present->oneOf('capture_method', ['manual', 'manual_preferred'])];
-            foreach (['request_extended_authorization', 'request_incremental_authorization_support'] as $name) {
-                $wanted[self::PRESENT][$name] = $present->has($name) ? $present->boolean($name) : null;
-            }
-            $priority = $present->nested('routing', ['requested_priority'])->oneOf('requested_priority', ['domestic', 'international']);
-            $wanted[self::PRESENT]['routing'] = $priority === null ? null : ['requested_priority' => $priority];
+        if ($given->has(self::ACSS) && ! $given->isEmpty(self::ACSS)) {
+            $wanted[self::ACSS] = array_filter($this->canadianMandate($given->nested(self::ACSS, null)), fn (mixed $value): bool => $value !== null) + $wanted[self::ACSS];
         }
-        if ($given->has(self::INTERAC)) {
-            $given->nested(self::INTERAC, []); // It has no options yet.
-        }
-        if ($given->has(self::BANK_ACCOUNT)) {
-            $wanted[self::BANK_ACCOUNT] = ['verification_method' => $given->nested(self::BANK_ACCOUNT, ['verification_method'])->oneOf('verification_method', ['automatic', 'microdeposits'])];
-        }
-        if ($given->has(self::ACSS)) {
-            $wanted[self::ACSS] = $this->canadianMandate($given->nested(self::ACSS, ['currency', 'mandate_options', 'verification_method']));
-        }
-        foreach (RedirectMethods::types() as $type) {
-            if ($given->has($type)) {
-                $options = $given->nested($type, RedirectMethods::optionNames($type));
-                foreach (array_diff(RedirectMethods::optionNames($type), ['on_demand', 'subscriptions']) as $name) { // Stripe does not show what these tell Klarna.
-                    if ($name === 'mandate_options') {
-                        if ($options->has($name)) {
-                            $wanted[$type][$name] = self::mandate($options->nested($name, match ($type) {
-                                'payto' => ['amount', 'amount_type', 'end_date', 'payment_schedule', 'payments_per_period', 'purpose', 'start_date'],
-                                'pix' => ['amount', 'amount_includes_iof', 'amount_type', 'currency', 'end_date', 'payment_schedule', 'reference', 'start_date'],
-                                default => ['amount', 'amount_type', 'description', 'end_date'],
-                            }), $type === 'upi');
-                        }
-
-                        continue;
-                    }
-                    $value = $options->string($name);
-                    $wanted[$type][$name] = $value !== null && in_array($name, ['expires_after_days', 'expires_after_seconds', 'expires_at'], true) ? (int) $value : $value;
-                }
-            }
-        }
-        if ($given->has(self::CASH)) {
-            $wanted[self::CASH] = $this->transfer($given->nested(self::CASH, ['bank_transfer', 'funding_type']));
+        if ($given->has(self::CASH) && ! $given->isEmpty(self::CASH)) {
+            $wanted[self::CASH] = $this->transfer($given->nested(self::CASH, null)) + $wanted[self::CASH];
         }
 
-        return new self($this->types, $this->namedBy, array_map(fn (array $one): array => array_filter($one, fn (mixed $value): bool => $value !== null), $wanted), $this->allowed);
+        return new self($this->types, $this->namedBy, $wanted, $this->allowed, $this->excluded, $this->configuration);
     }
 
-    /**
-     * With how the invoice wants its card to be used.
-     *
-     * @param  array<string, mixed>  $card
-     */
-    public function using(array $card): self
+    /** Without what counted for one attempt only. */
+    public function afterAttempt(): self
     {
-        return new self($this->types, $this->namedBy, [...$this->wanted, self::CARD => $card], $this->allowed);
+        return new self($this->types, $this->namedBy, MethodOptions::afterAttempt($this->wanted), $this->allowed, $this->excluded, $this->configuration);
+    }
+
+    /** For what a payment with this type is saved, which the type can say on its own: off_session, on_session or null. */
+    public function usage(string $type, ?string $ofPayment): ?string
+    {
+        $own = $this->wanted[$type]['setup_future_usage'] ?? null;
+
+        return is_string($own) ? ($own === 'none' ? null : $own) : $ofPayment;
+    }
+
+    /** @return array<string, mixed>|null What another provider found out about the customer. @link https://docs.stripe.com/payments/payment-intents/three-d-secure-import */
+    public function authenticatedElsewhere(): ?array
+    {
+        $given = $this->wanted[self::CARD]['three_d_secure'] ?? null;
+
+        return is_array($given) ? Library::named($given) : null;
+    }
+
+    /** With what the Checkout Session that it belongs to says. */
+    public function ofSession(self $session): self
+    {
+        return new self($this->types, $this->namedBy, [...$this->wanted, ...MethodOptions::ofSession($session->wanted)], $this->allowed, null, $session->configuration);
     }
 
     /** With the options that were sent before the types changed. */
@@ -268,19 +276,19 @@ final readonly class PaymentTypes
             return $this;
         }
 
-        if ($this->namedBy === null && self::isSwitchedOff($type)) {
+        if (in_array($type, $this->excluded ?? [], true) || $this->namedBy === MethodConfigurations::NAMED || ($this->namedBy === null && self::isSwitchedOff($type))) {
             throw StripeError::typeNotAllowed($type, $kind); // Checked in Stripe test mode on 2026-12-30.
         }
 
         return $this->namedBy === null && $type !== self::CASH
-            ? new self([...$this->types, $type], null, $this->wanted)
+            ? new self([...$this->types, $type], null, $this->wanted, null, $this->excluded, $this->configuration)
             : throw StripeError::refusedValue("The payment method is of type {$type}, but this takes ".implode(', ', $this->types).' only.'); // Checked in Stripe test mode on 2026-12-28.
     }
 
     /** With a type that somebody who pays an invoice chose, whatever the invoice names. Checked in Stripe test mode on 2026-12-30. */
     public function adding(string $type): self
     {
-        return in_array($type, $this->types, true) ? $this : new self([...$this->types, $type], $this->namedBy, $this->wanted, $this->allowed);
+        return in_array($type, $this->types, true) ? $this : new self([...$this->types, $type], $this->namedBy, $this->wanted, $this->allowed, $this->excluded, $this->configuration);
     }
 
     /** With what an application cannot ask for by itself. */
@@ -308,44 +316,16 @@ final readonly class PaymentTypes
         }
     }
 
-    /**
-     * What the customer agrees to for later payments by Pix or UPI, as Stripe shows it again.
-     *
-     * @return array<string, int|string|null>
-     */
-    private static function mandate(Parameters $given, bool $endsAtTime): array
-    {
-        $shown = [];
-        foreach (['amount', 'amount_includes_iof', 'amount_type', 'currency', 'description', 'end_date', 'payment_schedule', 'payments_per_period', 'purpose', 'reference', 'start_date'] as $name) {
-            if ($given->has($name)) {
-                $value = $given->string($name);
-                $shown[$name] = $name === 'amount' || $name === 'payments_per_period' || ($name === 'end_date' && $endsAtTime) ? (int) $value : $value;
-            }
-        }
-
-        return $shown;
-    }
-
     /** @return array<string, mixed> What was asked for with payment_method_options. */
     public function wantedFor(string $type): array
     {
         return $this->wanted[$type] ?? [];
     }
 
-    /**
-     * For which later payments a payment method is saved. An option of its type goes before what the payment says.
-     *
-     * @link https://docs.stripe.com/api/payment_intents/create#create_payment_intent-payment_method_options-card-setup_future_usage
-     */
-    public function usage(string $type, ?string $ofPayment): ?string
+    /** Whether the application asks for 3D Secure, whatever the card needs. */
+    public function asksToAuthenticate(): bool
     {
-        $own = $type === self::CARD ? $this->wanted[$type]['setup_future_usage'] ?? null : null;
-
-        return match (true) {
-            $own === 'none' => null,
-            is_string($own) => $own,
-            default => $ofPayment,
-        };
+        return in_array($this->wanted[self::CARD]['request_three_d_secure'] ?? null, ['any', 'challenge'], true);
     }
 
     /**
@@ -357,13 +337,13 @@ final readonly class PaymentTypes
      */
     public function wantAuthentication(PaymentMethod $card, bool $isOffSession = false): bool
     {
-        return $card->type() === self::CARD && in_array($this->wanted[self::CARD]['request_three_d_secure'] ?? null, ['any', 'challenge'], true) && ($isOffSession || TestCards::is3ds($card->testCard));
+        return $card->type() === self::CARD && $this->asksToAuthenticate() && ($isOffSession || TestCards::is3ds($card->testCard));
     }
 
     /** The type of the payment method that is chosen, or that a customer would choose in the browser. */
     public function of(?PaymentMethod $method): string
     {
-        return $method?->type() ?? (in_array(self::CARD, $this->types, true) ? self::CARD : $this->types[0]);
+        return $method?->type() ?? (in_array(self::CARD, $this->types, true) ? self::CARD : $this->types[0] ?? self::CARD);
     }
 
     /** @link https://docs.stripe.com/payments/incremental-authorization */
@@ -379,7 +359,7 @@ final readonly class PaymentTypes
     }
 
     /**
-     * How the money of a payment is taken when it is made with this type. A card on a reader can have a capture method of its own. "Interac card
+     * How the money of a payment is taken when it is made with this type, which can have a capture method of its own. "Interac card
      * payments are authorized and captured in a single step", also with manual_preferred.
      *
      * @link https://docs.stripe.com/terminal/payments/regional?integration-country=CA
@@ -389,6 +369,7 @@ final readonly class PaymentTypes
         $wanted = $this->wanted[self::PRESENT]['capture_method'] ?? null;
 
         return match (true) {
+            ($this->wanted[$type]['capture_method'] ?? null) === 'manual' && ! self::isPresent($type) => 'manual',
             $wanted === null || ! self::isPresent($type) => $ofPayment,
             $type === self::INTERAC && $wanted === 'manual_preferred' => $ofPayment === 'manual' ? 'automatic' : $ofPayment,
             default => 'manual',
@@ -472,7 +453,7 @@ final readonly class PaymentTypes
             if ($this->namedBy === 'allowed_payment_method_types' && count($this->types) > 1 && $currencies !== null && ! in_array($currency, $currencies, true)) {
                 throw $params->unsupported("{$type} with {$currency}, which Stripe then leaves out by itself,");
             }
-            self::ensureTakes($type, $currency, count($this->types) === 1 || $type === self::CASH ? $captureMethod : 'automatic');
+            self::ensureTakes($type, $currency, count($this->types) === 1 || $type === self::CASH ? $this->captureMethod($type, $captureMethod) : 'automatic');
         }
         RedirectMethods::ensureKonbini($this->wantedFor('konbini'));
         if (! in_array(self::CASH, $this->types, true)) {
@@ -487,8 +468,13 @@ final readonly class PaymentTypes
         }
     }
 
-    /** @return array<string, array<string, mixed>|stdClass> As a payment or a setup shows it. */
-    public function options(bool $isSetup = false): array
+    /**
+     * As a payment or a setup shows it.
+     *
+     * @param  list<array<string, mixed>>|null  $plans  With what a card can be paid in parts. Null when the account does not have that by itself.
+     * @return array<string, array<string, mixed>|stdClass>
+     */
+    public function options(bool $isSetup = false, ?array $plans = null): array
     {
         $shown = [];
         foreach ($this->types as $type) {
@@ -497,7 +483,11 @@ final readonly class PaymentTypes
 
                 continue;
             }
-            $wanted = array_diff_key($this->wanted[$type] ?? [], ['code' => 1, 'risk_correlation_id' => 1] + ($isSetup || $type !== 'klarna' ? [] : ['currency' => 1])); // A code of blik is used up.
+            $wanted = MethodOptions::shown($type, $this->wanted[$type] ?? [], $isSetup);
+            $parts = is_array($wanted['installments'] ?? null) ? $wanted['installments'] : null;
+            if ($type === self::CARD && ! $isSetup && ($parts !== null || $plans !== null)) {
+                $wanted['installments'] = ['available_plans' => $plans ?? [], 'enabled' => $parts['enabled'] ?? true, 'plan' => $parts['plan'] ?? null];
+            }
             $shown[$type] = $wanted + match ($type) {
                 self::BANK_ACCOUNT => ['mandate_options' => new stdClass, ...($isSetup ? [] : ['transaction_purpose' => 'unspecified']), 'verification_method' => 'automatic'],
                 self::BACS, self::SEPA => $isSetup ? ['mandate_options' => new stdClass] : [],
@@ -526,7 +516,7 @@ final readonly class PaymentTypes
         if (! $given->has('mandate_options')) {
             return $wanted;
         }
-        $mandate = $given->nested('mandate_options', ['custom_mandate_url', 'default_for', 'interval_description', 'payment_schedule', 'transaction_type']);
+        $mandate = $given->nested('mandate_options', null);
         $url = array_filter(['custom_mandate_url' => $mandate->string('custom_mandate_url')]);
         if ($mandate->isEmpty('default_for')) {
             throw StripeError::emptyParameter($mandate->name('default_for'));
@@ -557,34 +547,6 @@ final readonly class PaymentTypes
     }
 
     /**
-     * How an invoice or a subscription wants its card to be used: payment_settings[payment_method_options][card].
-     *
-     * @param  list<string>  $names  What it takes.
-     * @param  array<string, mixed>|null  $before
-     * @return array<string, mixed>|null
-     */
-    public static function cardOfInvoice(Parameters $settings, array $names, ?array $before): ?array
-    {
-        if ($settings->isEmpty('payment_method_options')) {
-            return null;
-        }
-        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH, ...BillingOptions::types()]);
-        if (! $options->has(self::CARD)) {
-            return $before;
-        }
-        if ($options->isEmpty(self::CARD)) {
-            return null;
-        }
-        $card = $options->nested(self::CARD, $names);
-        $wanted = ['mandate_options' => IndianMandate::ofSubscription($card)];
-        foreach (array_diff($names, ['mandate_options']) as $name) {
-            $wanted[$name] = $card->choice($name, self::CARD_USE[$name]);
-        }
-
-        return array_filter($wanted, fn (mixed $value): bool => $value !== null) + ['request_three_d_secure' => 'automatic'];
-    }
-
-    /**
      * The bank transfer with which an invoice can be paid: payment_settings[payment_method_options].
      *
      * @param  array<string, mixed>|null  $before
@@ -608,14 +570,75 @@ final readonly class PaymentTypes
     }
 
     /**
+     * What payment_settings[payment_method_options] says about the card. Checked in Stripe test mode on 2026-12-30.
+     *
+     * @link https://docs.stripe.com/billing/subscriptions/overview#requires-action
+     *
+     * @param  array<string, mixed>|null  $before
+     * @return array<string, mixed>|null
+     */
+    public static function cardOfInvoice(Parameters $settings, ?array $before, bool $isSubscription): ?array
+    {
+        if ($settings->isEmpty('payment_method_options')) {
+            return null;
+        }
+        $options = $settings->nested('payment_method_options', [self::CARD, self::CASH, ...BillingOptions::types()]);
+        if ($options->isEmpty(self::CARD)) {
+            return null;
+        }
+        if (! $options->has(self::CARD)) {
+            return $before;
+        }
+        $ofCard = Specification::options('POST /v1/payment_intents', $options->version())[self::CARD] ?? null;
+        $networks = is_array($ofCard) ? $ofCard['network'] ?? 's' : 's';
+        $secure = ['request_three_d_secure' => 'e:any|automatic|challenge'];
+        $given = $options->typed(self::CARD, $isSubscription
+            ? $secure + ['mandate_options' => ['amount' => 'i', 'amount_type' => 'e:fixed|maximum', 'description' => 's'], 'network' => $networks]
+            : $secure + ['installments' => ['enabled' => 'b', 'plan' => ['?' => true, '!' => ['type'], 'count' => 'i', 'interval' => 'e:month', 'type' => 'e:bonus|fixed_count|revolving']]]);
+
+        if ($isSubscription) {
+            $given = array_filter(['mandate_options' => IndianMandate::ofSubscription($options->nested(self::CARD, null))]) + ($given ?? []);
+        }
+
+        return ($given ?? []) + ($before ?? []) + ['request_three_d_secure' => 'automatic'];
+    }
+
+    /**
+     * For the payment of an invoice, with what the invoice says about its card.
+     *
+     * @param  array<string, mixed>|null  $card
+     */
+    public function withCardOfInvoice(?array $card): self
+    {
+        $types = $this;
+        foreach ($card ?? [] as $option => $value) {
+            $types = $types->wanting(self::CARD, $option, $value);
+        }
+
+        return $types;
+    }
+
+    /**
      * How an invoice or a subscription shows that again. Checked in Stripe test mode on 2026-12-30.
      *
      * @param  array<string, mixed>|null  $transfer
      * @param  array<string, mixed>|null  $card
      * @return array<string, mixed>|null
      */
-    public static function optionsOfInvoice(?array $transfer, ?array $card): ?array
+    public static function optionsOfInvoice(?array $transfer, ?array $card, bool $isSubscription = false): ?array
     {
+        if ($card !== null) {
+            $shown = array_intersect_key($card, $isSubscription ? ['mandate_options' => 1, 'network' => 1, 'request_three_d_secure' => 1] : ['installments' => 1, 'request_three_d_secure' => 1]);
+            if (is_array($shown['installments'] ?? null)) {
+                $shown['installments'] = ['enabled' => $shown['installments']['enabled'] ?? null];
+            }
+            if (is_array($shown['mandate_options'] ?? null)) {
+                $shown['mandate_options'] += ['amount' => null, 'amount_type' => null, 'description' => null];
+            }
+            $card = $shown + ($isSubscription ? ['network' => null] : []);
+            ksort($card);
+        }
+
         return $transfer === null && $card === null ? null : [
             self::ACSS => null, 'bancontact' => null, 'billie' => null, 'blik' => null, self::CARD => $card, self::CASH => $transfer, 'konbini' => null, 'payto' => null, 'pix' => null,
             self::SEPA => null, 'upi' => null, self::BANK_ACCOUNT => null,
@@ -628,7 +651,7 @@ final readonly class PaymentTypes
         if ($given->oneOf('funding_type', ['bank_transfer']) === null) {
             return $given->has('bank_transfer') ? throw StripeError::refusedValue('A bank transfer needs payment_method_options[customer_balance][funding_type]=bank_transfer.') : []; // Checked in Stripe test mode on 2026-12-30.
         }
-        $transfer = $given->nested('bank_transfer', ['eu_bank_transfer', 'type']);
+        $transfer = $given->nested('bank_transfer', ['eu_bank_transfer', 'requested_address_types', 'type']); // Stripe does not show the requested_address_types. Checked in Stripe test mode on 2026-12-30.
         $type = $transfer->oneOf('type', CashBalances::transferTypes())
             ?? throw StripeError::refusedValue('A payment by bank transfer needs payment_method_options[customer_balance][bank_transfer][type].');
         if ($type !== 'eu_bank_transfer') {

@@ -44,6 +44,7 @@ Your code makes no request for these, so it learns the result from a webhook or 
 | [Closing the page](/guide/payments#payments-in-the-browser) | `$stripe->browser($id)->leaves()` |
 | [Paying with Klarna or iDEAL](/guide/payment-methods#klarna-ideal-and-others-that-open-a-page) | `$stripe->browser($id)->pays('klarna')` |
 | [Paying by direct debit](/guide/payment-methods#direct-debits) | `$stripe->browser($id)->staysProcessing('pm_bacsDebit_success')` |
+| [Answering the bank without a payment](/guide/payments#3d-secure-without-a-payment) | `$stripe->browserAuthentication($id)->completes()` |
 | [Saving a card](/guide/saved-cards#in-the-browser) | `$stripe->browserSetup($id)->savesCard()` |
 | [Saving PayPal or Klarna](/guide/payment-methods#saving-paypal-klarna-and-others) | `$stripe->browserSetup($id)->saves('paypal')` |
 | [Paying on a Checkout page](/guide/checkout) | `$stripe->checkout($id)->completes()` |

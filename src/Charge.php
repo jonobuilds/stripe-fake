@@ -83,6 +83,9 @@ final class Charge
 
     private readonly bool $showsMulticapture;
 
+    /** Whether the bank holds the money for longer than usual. @link https://docs.stripe.com/payments/extended-authorization */
+    private readonly bool $isExtended;
+
     /** @link https://docs.stripe.com/payments/overcapture#availability */
     private readonly bool $mayTakeMore;
 
@@ -96,6 +99,8 @@ final class Charge
     public array $metadata;
 
     private ?string $statementDescriptorSuffix;
+
+    private ?string $statementDescriptor;
 
     private ?string $transferGroup;
 
@@ -128,8 +133,11 @@ final class Charge
     /** How the application will use the card that it saves. */
     private readonly mixed $setupUsage;
 
-    /** @var array<string, string|null>|null What the bank of the customer said about them, when it asked. */
+    /** @var array<string, mixed>|null What the bank of the customer said about them, when it asked. */
     private readonly ?array $authentication;
+
+    /** @var array<string, mixed> What payment_method_options said about the card. */
+    private readonly array $options;
 
     /** Follows the payment until the application changes it here. */
     public ?string $receiptEmail;
@@ -166,7 +174,7 @@ final class Charge
         $this->savedMandate = $payment->mandate;
         $this->mandate = $payment->mandate ?? Id::make('mandate');
         $this->acceptance = $payment->acceptance;
-        $this->isAgreedOnce = $payment->acceptance !== null && $payment->setupFutureUsage === null;
+        $this->isAgreedOnce = $payment->acceptance !== null && $payment->usageFor($card->type()) === null;
         $this->created = Clock::now();
         $this->balanceTransaction = Id::make('txn');
         $this->amount = $payment->amount;
@@ -183,18 +191,26 @@ final class Charge
             default => 'recurring',
         };
         $this->isOffSession = ! $payment->isInEurope && (($payment->isOffSession && $payment->invoice === null) || $this->credentialUsage === 'recurring');
-        $authentication = $payment->isAuthenticated && $card->type() === PaymentTypes::CARD ? ThreeDSecure::passed($card, $payment->types) : null;
+        $elsewhere = $payment->types->authenticatedElsewhere();
+        $authentication = match (true) {
+            $card->type() !== PaymentTypes::CARD => null,
+            $elsewhere !== null => ThreeDSecure::brought($elsewhere),
+            default => $payment->isAuthenticated ? ThreeDSecure::of($card->testCard) : null,
+        };
         $this->authentication = $authentication === null ? null : [...$authentication, 'exemption_indicator' => null];
+        $this->options = $card->type() === PaymentTypes::CARD ? $payment->types->wantedFor(PaymentTypes::CARD) : [];
         $this->description = $payment->description;
         $this->receiptEmail = $payment->receiptEmail;
         $this->metadata = $payment->metadata;
         $this->statementDescriptorSuffix = $payment->statementDescriptorSuffix;
+        $this->statementDescriptor = $payment->statementDescriptor;
         $this->transferGroup = $payment->transferGroup;
         if ($payment->terms->destination !== null) {
             $this->group(); // Also when the bank declines it. Checked in Stripe test mode on 2026-12-29.
         }
         $this->shipping = $payment->shipping;
         $isHeld = $payment->captureFor($card->type()) === 'manual' && $failure === null;
+        $this->isExtended = $isHeld && ($this->options['request_extended_authorization'] ?? null) === 'if_available' && TestCards::mayExtend($card);
         $this->mayIncrease = $isHeld && ($card->type() === PaymentTypes::PRESENT
             ? $payment->types->mayIncreaseOnReader()
             : $payment->types->mayIncrease() && TestCards::mayIncrease($card));
@@ -241,6 +257,7 @@ final class Charge
     public function wasCaptured(): void
     {
         $this->statementDescriptorSuffix = $this->payment->statementDescriptorSuffix;
+        $this->statementDescriptor = $this->payment->statementDescriptor;
     }
 
     public function method(): PaymentMethod
@@ -315,6 +332,18 @@ final class Charge
         return TestCards::details($this->card->testCard)[0];
     }
 
+    /** The network that took the payment. In euros it is Cartes Bancaires where a card has it, unless the customer or the application chose another. Checked in Stripe test mode on 2026-12-30. */
+    private function network(): string
+    {
+        $wanted = $this->options['network'] ?? $this->card->preferredNetwork;
+
+        return match (true) {
+            is_string($wanted) => $wanted,
+            $this->payment->currency === 'eur' => TestCards::networks($this->card->testCard)[0],
+            default => $this->brand(),
+        };
+    }
+
     /** Whether the application has to capture it, or had to. */
     private function isHeld(): bool
     {
@@ -324,6 +353,9 @@ final class Charge
     /** For a card on a reader it is less than for one that is typed in. Checked in Stripe test mode on 2026-12-30. */
     public function capturesBefore(): int
     {
+        if ($this->isExtended) { // "The exact extended authorization window for Visa is 29 days and 18 hours"
+            return $this->created + 30 * 24 * 60 * 60 - ($this->brand() === 'visa' ? 6 * 60 * 60 : 0);
+        }
         $days = $this->brand() === 'visa' ? 5 : 2;
 
         return $this->created + ($this->type() === PaymentTypes::PRESENT ? $days * 24 * 60 * 60 : self::TIME_TO_CAPTURE);
@@ -388,7 +420,7 @@ final class Charge
     {
         $isCaptured = $this->isCaptured();
         $captured = $this->hasMoney() ? $this->payment->amountReceived : 0;
-        $isByBank = $this->isDelivered() || ($this->hasFailed() && RedirectMethods::isKnown($this->type()) && $this->payment->captureMethod !== 'manual');
+        $isByBank = $this->isDelivered() || ($this->hasFailed() && RedirectMethods::isKnown($this->type()) && $this->payment->captureFor($this->type()) !== 'manual');
         $isPaid = $this->status() === 'succeeded';
         // The code of an error of the request itself is only in the payment. Checked in Stripe test mode on 2026-12-30.
         $hasCode = ($this->refusal()['error']['type'] ?? null) !== 'invalid_request_error';
@@ -405,9 +437,9 @@ final class Charge
             'application_fee' => $this->settlesLater && $this->waitsForBalance() ? null : $this->fee?->id,
             'application_fee_amount' => $this->payment->terms->fee,
             'balance_transaction' => $this->failureBalanceTransaction !== null || ($this->hasMoney() && ! $this->waitsForBalance()) ? $this->balanceTransaction : null,
-            'billing_details' => $this->card->billingDetails->toArray($version),
+            'billing_details' => $this->card->billing($version),
             // The real one starts with the name of your business.
-            'calculated_statement_descriptor' => ! PaymentTypes::isCard($this->type()) ? null : substr('STRIPE-FAKE'.($this->statementDescriptorSuffix === null ? '' : "* {$this->statementDescriptorSuffix}"), 0, 22),
+            'calculated_statement_descriptor' => ! PaymentTypes::isCard($this->type()) ? null : substr($this->statementDescriptorSuffix === null ? $this->statementDescriptor ?? 'STRIPE-FAKE' : "STRIPE-FAKE* {$this->statementDescriptorSuffix}", 0, 22),
             'captured' => $isCaptured || $isByBank,
             'created' => $this->created,
             'currency' => $this->payment->currency,
@@ -448,7 +480,7 @@ final class Charge
             'review' => $this->payment->review,
             'shipping' => $this->shipping,
             'source_transfer' => null,
-            'statement_descriptor' => null,
+            'statement_descriptor' => $this->statementDescriptor,
             'statement_descriptor_suffix' => $this->statementDescriptorSuffix,
             'status' => $this->status(),
             ...($this->transfer === null ? [] : ['transfer' => $this->settlesLater && $this->waitsForBalance() ? null : $this->transfer->id]),
@@ -587,21 +619,21 @@ final class Charge
             'country' => $country,
             'exp_month' => $this->card->expiryMonth,
             'exp_year' => $this->card->expiryYear,
-            'extended_authorization' => ['status' => 'disabled'],
+            'extended_authorization' => ['status' => $this->isExtended ? 'enabled' : 'disabled'],
             'fingerprint' => $this->card->fingerprint(),
             'funding' => $funding,
             'incremental_authorization' => ['status' => $this->mayIncrease ? 'available' : 'unavailable'],
-            'installments' => null,
+            'installments' => is_array($this->options['installments'] ?? null) && isset($this->options['installments']['plan']) ? ['plan' => $this->options['installments']['plan']] : null,
             'last4' => $this->card->renewedAs ?? $last4,
             'mandate' => $this->payment->setupFutureUsage !== null && isset($this->payment->types->wantedFor(PaymentTypes::CARD)['mandate_options']) ? $this->card->mandate : null,
             'multicapture' => ['status' => $this->showsMulticapture ? 'available' : 'unavailable'],
-            'network' => $this->payment->types->wantedFor(PaymentTypes::CARD)['network'] ?? TestCards::networks($this->card->testCard)[0],
+            'network' => $this->network(),
             'network_token' => ['used' => false],
             'overcapture' => ['maximum_amount_capturable' => $this->mostCapturable(), 'status' => $this->mayTakeMore ? 'available' : 'unavailable'],
             'three_d_secure' => $this->authentication,
             'wallet' => $this->card->inWallet(),
             'authorization_code' => $this->failure === null ? '123456' : null,
-            'electronic_commerce_indicator' => $this->authentication['electronic_commerce_indicator'] ?? ThreeDSecure::indicator($brand, $this->isOffSession),
+            'electronic_commerce_indicator' => ThreeDSecure::indicator($brand, $this->authentication, $this->isOffSession),
             'network_transaction_id' => '123456789012345',
             'regulated_status' => 'unregulated',
             'transaction_link_id' => null,

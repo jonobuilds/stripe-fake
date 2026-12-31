@@ -180,9 +180,8 @@ trait CheckoutChanges
             return [];
         }
         $shown = Tree::words($options, 'allow_redisplay_filters') ?: ['always'];
-        $named = $this->carts[$id]->given['payment_method_types'] ?? $this->carts[$id]->given['allowed_payment_method_types'] ?? null;
 
-        return is_array($named) && ! in_array(PaymentTypes::CARD, $named, true) ? [] : array_values(array_reverse(array_filter(
+        return ! $this->carts[$id]->methods->offer(PaymentTypes::CARD) ? [] : array_values(array_reverse(array_filter(
             $this->vault->cards($session->account),
             fn (PaymentMethod $card): bool => $card->customer === $customer && ! $card->isOrphaned && $card->type() === PaymentTypes::CARD && in_array($card->allowRedisplay, $shown, true),
         )));

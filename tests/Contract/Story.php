@@ -39,7 +39,7 @@ use Stripe\StripeObject;
 final class Story
 {
     /** What the fake says in its own words, or what only Stripe knows. */
-    private const OWN_WORDS = ['bank_name', 'client_secret', 'expires_after', 'fingerprint', 'hosted_voucher_url', 'hosted_instructions_url', 'hosted_verification_url', 'mobile_auth_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
+    private const OWN_WORDS = ['bank_name', 'challenge_url', 'client_secret', 'expires_after', 'fingerprint', 'fingerprinting_url', 'hosted_voucher_url', 'hosted_instructions_url', 'hosted_verification_url', 'mobile_auth_url', 'hosted_invoice_url', 'invoice_pdf', 'invoice_prefix', 'message', 'number', 'pdf', 'receipt_url', 'url'];
 
     /** What a page or an app shows. */
     private const SHOWN = ['data', 'image_data_url', 'image_url_png', 'image_url_svg', 'native_data', 'native_url', 'order_id', 'payer_id', 'transaction_id'];
@@ -95,7 +95,7 @@ final class Story
     /** @return array<string, Closure(self): void> */
     public static function all(): array
     {
-        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...CountryStories::all(), ...InvoiceDetailStories::all(), ...EarlyInvoiceStories::all(), ...CreditAndQuantityStories::all(), ...TrialOfferStories::all(), ...BillingScheduleStories::all(), ...SandboxStories::all(), ...PaymentRecordStories::all(), ...SourceStories::all(), ...SavedCardStories::all()];
+        return [...PlanStories::all(), ...InvoiceStories::all(), ...ChargeStories::all(), ...AuthenticationStories::all(), ...LateStories::all(), ...ListStories::all(), ...DiscountStories::all(), ...TaxStories::all(), ...CheckoutStories::all(), ...PauseStories::all(), ...PausingStories::all(), ...CreditStories::all(), ...BillingCreditStories::all(), ...QuoteStories::all(), ...PageStories::all(), ...BrowserStories::all(), ...CurrencyStories::all(), ...ScheduleStories::all(), ...PhasePreviewStories::all(), ...TierStories::all(), ...OtherStories::all(), ...PaymentStories::all(), ...ModeStories::all(), ...SmallAmountStories::all(), ...HoldStories::all(), ...UnpaidStories::all(), ...EndingStories::all(), ...ChangeStories::all(), ...DebitStories::all(), ...AutomaticTaxStories::all(), ...SharedPaymentStories::all(), ...TerminalStories::all(), ...IdentityStories::all(), ...ClimateStories::all(), ...BankConnectionStories::all(), ...AfterPaymentStories::all(), ...PaymentRuleStories::all(), ...MixedIntervalStories::all(), ...SubscriptionDayStories::all(), ...CountryStories::all(), ...InvoiceDetailStories::all(), ...EarlyInvoiceStories::all(), ...CreditAndQuantityStories::all(), ...TrialOfferStories::all(), ...BillingScheduleStories::all(), ...SandboxStories::all(), ...PaymentRecordStories::all(), ...SourceStories::all(), ...SavedCardStories::all(), ...MorePaymentStories::all()];
     }
 
     /** @return array<string, mixed> The whole story. */
@@ -361,6 +361,19 @@ final class Story
         }
         self::inBrowser('authenticate.mjs', (string) $intent->next_action?->redirect_to_url?->url, $succeeds ? 'complete' : 'fail');
         sleep(2); // Until the rest has followed.
+    }
+
+    /** The same for 3D Secure without a payment. */
+    public function answersBank(string $authentication, string $address, bool $succeeds = true): void
+    {
+        if ($this->fake !== null) {
+            $browser = $this->fake->browserAuthentication($authentication);
+            $succeeds ? $browser->completes() : $browser->fails();
+
+            return;
+        }
+        self::inBrowser('authenticate.mjs', $address, $succeeds ? 'complete' : 'fail');
+        sleep(3); // Until the rest has followed.
     }
 
     /**

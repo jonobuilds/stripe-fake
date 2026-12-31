@@ -35,7 +35,10 @@ final readonly class BillingDetails
         if (! $params->has('billing_details')) {
             return $this;
         }
-        $given = $params->nested('billing_details', [...array_diff(self::CONTACT, $hasTaxId ? [] : ['tax_id']), 'address']);
+        $given = $params->nested('billing_details', [...self::CONTACT, 'address']);
+        if (! $hasTaxId && $given->has('tax_id')) {
+            throw StripeError::rule('This type of payment method does not need a tax_id, so it takes none.', code: 'tax_id_prohibited'); // Checked in Stripe test mode on 2026-12-30.
+        }
         $email = $given->string('email');
         if ($email !== null && $email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
             throw StripeError::invalidEmail($email, $given->name('email'));

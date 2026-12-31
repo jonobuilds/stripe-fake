@@ -31,6 +31,7 @@ final readonly class Expansion
         'identity.verification_report.id_number.id_number' => 'identity.verification_report.id_number.id_number',
         'identity.verification_session.verified_outputs.id_number' => 'identity.verification_session.verified_outputs.id_number',
         'customer.discount' => 'discount',
+        'item.price' => 'price',
         'invoice.discount' => 'discount',
         'invoice.parent.subscription_details' => 'invoice.parent.subscription_details',
         'invoiceitem.price' => 'price',
@@ -56,6 +57,7 @@ final readonly class Expansion
         'checkout.session.line_items' => 'item',
         'payment_link.line_items' => 'item',
         'quote.line_items' => 'item',
+        'payment_intent.amount_details.line_items' => 'payment_intent_amount_details_line_item',
         'tax.calculation.line_items' => 'tax.calculation_line_item',
     ];
 
@@ -244,6 +246,9 @@ final readonly class Expansion
     {
         [$kind, $id] = $owner ?? ['', ''];
         $path = substr($name, strlen($kind) + 1);
+        if ($name === 'payment_intent.amount_details.line_items') {
+            return $this->payments->named($id, $account)?->details->listed($id, $version);
+        }
         $value = str_contains($path, '.') ? $this->library->record($kind, $id, $account)?->values[$path] ?? null : null;
 
         return is_array($value) ? Specification::plain($value, $version) : (is_string($value) ? $value : null);

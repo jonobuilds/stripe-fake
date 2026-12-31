@@ -58,6 +58,7 @@ final class Specification
         'tax.calculation' => ['line_items'],
         'tax.calculation_line_item' => ['tax_breakdown'],
         'tax.transaction' => ['line_items'],
+        'three_d_secure.authentication' => ['outcome_details'],
         'treasury.financial_account' => ['features'],
         'treasury.financial_account.financial_addresses.aba' => ['account_number'],
         'treasury.received_credit.linked_flows' => ['source_flow_details'],
@@ -66,7 +67,7 @@ final class Specification
     ];
 
     /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16, and on 2026-12-30. */
-    private const ALWAYS_WHOLE = ['mandate.payment_method_details.card', 'payment_intent.amount_details'];
+    private const ALWAYS_WHOLE = ['charge.payment_method_details.card.three_d_secure', 'mandate.payment_method_details.card', 'payment_intent.amount_details'];
 
     /** Whether an object has a field in an API version. */
     public static function has(string $kind, string $field, ApiVersion $version): bool
@@ -164,6 +165,25 @@ final class Specification
         }
 
         return $all;
+    }
+
+    /**
+     * What payment_method_options takes for each type of payment method. Every API version takes what came later too, such as `challenge`. Checked in
+     * Stripe test mode on 2026-12-31 with 2023-08-16.
+     *
+     * @return array<string, mixed>
+     */
+    public static function options(string $endpoint, ApiVersion $version): array
+    {
+        $options = self::of('payment-method-options.php', $endpoint, $version) ?? [];
+        foreach (self::all('payment-method-options.php')[$endpoint] ?? [] as $type => $changes) {
+            $newest = end($changes);
+            if ($type !== '' && is_array($newest)) {
+                $options[$type] = $newest + (is_array($options[$type] ?? null) ? $options[$type] : []);
+            }
+        }
+
+        return $options;
     }
 
     /**

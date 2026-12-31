@@ -35,6 +35,7 @@ final class SetupIntents implements Endpoints
         private readonly Library $library,
         private readonly ConfirmationTokens $tokens,
         private readonly Accounts $accounts,
+        private readonly MethodConfigurations $offers,
         public readonly OutcomeQueue $outcomes = new OutcomeQueue,
     ) {}
 
@@ -58,6 +59,7 @@ final class SetupIntents implements Endpoints
         $params = Parameters::read($request, $version, self::CREATE, [
             'automatic_payment_methods', 'confirm', 'customer', 'description', 'metadata', 'payment_method',
             'attach_to_self', 'payment_method_types', 'return_url', 'usage', 'allowed_payment_method_types', 'mandate_data', 'payment_method_data', 'payment_method_options', 'flow_directions', 'use_stripe_sdk',
+            'excluded_payment_method_types', 'payment_method_configuration',
         ]);
         $setup = new SetupIntent(
             usage: $params->oneOf('usage', ['off_session', 'on_session']) ?? 'off_session',
@@ -76,6 +78,7 @@ final class SetupIntents implements Endpoints
             }
         }
         $setup->types = $this->types(PaymentTypes::read($params, array_values(array_diff(PaymentTypes::known(), [PaymentTypes::CASH])), 'setup'), $params, $setup->account);
+        $setup->types = $this->offers->choose($setup->types, $params, 'setup', $setup->account, null, $setup->usage);
         foreach ($setup->types->namedBy === null ? [] : $setup->types->types as $type) {
             self::ensureSaves($type, $setup->usage, $params, $setup->types->namedBy);
         }
@@ -108,9 +111,12 @@ final class SetupIntents implements Endpoints
         return new Response(200, $setup->toArray($version));
     }
 
-    public function showNoMethods(string $id): void
+    public function askInCheckout(string $id, PaymentTypes $types, ?string $onBehalfOf): void
     {
-        $this->setups[$id]->automaticPaymentMethods = null;
+        $setup = $this->setups[$id];
+        $setup->automaticPaymentMethods = null; // Checkout shows them itself.
+        $setup->types = $setup->types->ofSession($types);
+        $setup->onBehalfOf = $onBehalfOf;
     }
 
     /** @link https://docs.stripe.com/api/setup_intents/retrieve */
@@ -149,7 +155,7 @@ final class SetupIntents implements Endpoints
         }
         $this->tokens->ensureFits($sent, $setup->automaticPaymentMethods);
         AutomaticPaymentMethods::ensureReturnUrl($setup->automaticPaymentMethods, $params);
-        $types = $this->types($setup->types->with($params), $params, $setup->account);
+        $types = $this->types($setup->types->with($params, 'setup'), $params, $setup->account);
         $setup->types = $types;
         $this->usePaymentMethod($setup, $params, $version);
         try {
@@ -165,7 +171,7 @@ final class SetupIntents implements Endpoints
     /** @link https://docs.stripe.com/api/setup_intents/update */
     public function update(RecordedRequest $request, string $id, ApiVersion $version): Response
     {
-        $params = Parameters::read($request, $version, self::UPDATE, ['attach_to_self', 'customer', 'description', 'metadata', 'payment_method', 'payment_method_options']);
+        $params = Parameters::read($request, $version, self::UPDATE, ['attach_to_self', 'customer', 'description', 'excluded_payment_method_types', 'metadata', 'payment_method', 'payment_method_configuration', 'payment_method_options']);
         $setup = $this->find($id, $request);
 
         // Which parts can still change comes from Stripe test mode, checked on 2026-12-28.
@@ -193,11 +199,18 @@ final class SetupIntents implements Endpoints
             if ($params->has('attach_to_self') && $setup->isForSelf === null && ! $params->has('payment_method')) {
                 throw StripeError::rule('Send the payment_method together with attach_to_self.', 'attach_to_self');
             }
+            $types = $this->offers->choose($this->types($setup->types->with($params, 'setup'), $params, $setup->account), $params, 'setup', $setup->account, null, $setup->usage);
+            $attached = $this->methodOf($setup);
+            $types = $attached === null ? $types : $types->including($attached->type(), 'setup');
+            $before = $setup->types;
+            $setup->types = $types;
             $given = $params->string('payment_method');
             $card = $given === null || $given === '' || $given === $setup->paymentMethod
                 ? $setup->paymentMethod
                 : $this->use($given, $setup, $customer, $params);
         } catch (StripeError $error) {
+            $setup->types = $before ?? $setup->types;
+
             throw $error->about($setup, $version);
         }
 
@@ -264,9 +277,7 @@ final class SetupIntents implements Endpoints
     {
         $setup = new SetupIntent('off_session', $subscription->customer, null, $subscription->account);
         $setup->subscription = $subscription;
-        if ($subscription->cardOptions !== null) {
-            $setup->types = $setup->types->using(IndianMandate::options($subscription->cardOptions, $subscription, $card, isSetup: true));
-        }
+        $setup->types = $setup->types->withCardOfInvoice(IndianMandate::options($subscription->cardOptions ?? [], $subscription, $card, isSetup: true));
         $this->setups[$setup->id] = $setup;
         // Stripe asks for no setup of a SEPA account that is attached. For the others it waits for a mandate, although such an account can
         // pay already. Checked in Stripe test mode on 2026-12-29.
@@ -501,12 +512,11 @@ final class SetupIntents implements Endpoints
     public function authenticated(SetupIntent $setup): void
     {
         $card = $this->vault->card($setup->paymentMethod);
-        $code = match (true) {
-            $card === null || $card->type() !== PaymentTypes::CARD => null,
-            $setup->types->wantAuthentication($card) => TestCards::declineAttached($card->testCard),
-            TestCards::declineAfterwards($card->testCard) === 'generic_decline' => 'generic_decline',
-            default => null,
-        };
+        $code = null;
+        if ($card !== null && $card->type() === PaymentTypes::CARD) {
+            $usual = TestCards::setup($card, $setup->usage);
+            $code = $usual->outcome !== Outcome::RequiresAction ? $usual->code : (TestCards::declineAfterwards($card->testCard) === 'generic_decline' ? 'generic_decline' : null);
+        }
         if ($card !== null && $code !== null) {
             $this->vault->wasDeclined($card->id);
             $setup->fail(CardDecline::error($code));
@@ -519,6 +529,13 @@ final class SetupIntents implements Endpoints
         $this->succeed($setup);
         $this->agreed($setup, $card);
         $this->announce($setup);
+    }
+
+    private static function unasked(SetupIntent $setup, PaymentMethod $card): PlannedOutcome
+    {
+        $planned = TestCards::setup($card, $setup->usage);
+
+        return $planned->outcome === Outcome::RequiresAction && $setup->types->authenticatedElsewhere() !== null ? new PlannedOutcome(Outcome::Succeeds) : $planned;
     }
 
     private function agreed(SetupIntent $setup, ?PaymentMethod $method): void
@@ -585,7 +602,8 @@ final class SetupIntents implements Endpoints
         if (PaymentTypes::isDebit($card->type()) || RedirectMethods::isKnown($card->type())) {
             return $this->attemptWithMandate($setup, $card, $params, $version, $isNew, $isWaiting);
         }
-        $planned = $this->outcomes->take() ?? ($isWaiting ? new PlannedOutcome(Outcome::RequiresAction) : ($setup->types->wantAuthentication($card) ? new PlannedOutcome(Outcome::RequiresAction) : TestCards::setup($card, $setup->usage)));
+        $planned = $this->outcomes->take() ?? ($isWaiting || $setup->types->wantAuthentication($card) ? new PlannedOutcome(Outcome::RequiresAction) : self::unasked($setup, $card));
+        $setup->types = $setup->types->afterAttempt();
 
         $setup->start();
         $setup->hadSavedCard = $card->customer !== null;
@@ -765,7 +783,7 @@ final class SetupIntents implements Endpoints
     {
         $given = $params->string('payment_method');
         if ($params->has('payment_method_data')) {
-            $data = $params->nested('payment_method_data', ['billing_details', 'boleto', 'card', 'payto', 'sofort', 'type', ...PaymentTypes::debits()]);
+            $data = $params->nested('payment_method_data', ['allow_redisplay', 'billing_details', 'card', 'metadata', 'type', ...PaymentTypes::debits(), ...RedirectMethods::types()]);
             $data->required('type');
             $type = $given === null ? PaymentTypes::ofMethod($data) : throw StripeError::refusedValue('Send either payment_method or payment_method_data, not both.'); // Checked in Stripe test mode on 2026-12-30.
             self::ensureSaves((string) $type, $setup->usage, $params);

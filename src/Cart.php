@@ -34,9 +34,8 @@ final class Cart
     /**
      * @param  array<string, mixed>  $given  The parameters that made the session.
      * @param  ApiVersion  $version  Of the request that made it.
-     * @param  array{request_three_d_secure?: string, setup_future_usage?: string}  $card  How it wants a card to be used.
      */
-    public function __construct(public readonly array $given, public Basket $basket, public readonly ApiVersion $version, public readonly array $card = [])
+    public function __construct(public array $given, public Basket $basket, public readonly ApiVersion $version, public readonly CheckoutMethods $methods)
     {
         $this->tax = $basket->automaticTax;
     }

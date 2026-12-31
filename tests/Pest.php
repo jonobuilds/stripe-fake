@@ -354,7 +354,8 @@ function payingBy(string $type, string $currency, array $extra = []): array
 {
     return $extra + [
         'amount' => 20000, 'currency' => $currency, 'confirm' => true, 'return_url' => 'https://example.com/back',
-        'payment_method_data' => ['type' => $type, 'billing_details' => DETAILS + (in_array($type, ['boleto', 'pix'], true) ? ['tax_id' => '000.000.000-00'] : [])] + match ($type) {
+        'payment_method_data' => ['type' => $type, 'billing_details' => DETAILS + ($type === 'pix' ? ['tax_id' => '000.000.000-00'] : [])] + match ($type) {
+            'boleto' => ['boleto' => ['tax_id' => '000.000.000-00']],
             'fpx' => ['fpx' => ['bank' => 'maybank2u']],
             'payto' => ['payto' => ['pay_id' => 'sam+succeed@example.com']],
             default => [],

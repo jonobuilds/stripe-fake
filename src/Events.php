@@ -42,7 +42,7 @@ final class Events
         'account.application.authorized', 'account.application.deauthorized', 'account.external_account.created', 'account.external_account.deleted', 'account.external_account.updated', 'account.updated', 'capability.updated',
         'person.created', 'person.deleted', 'person.updated', 'application_fee.created', 'application_fee.refund.updated', 'application_fee.refunded', 'payment.created', 'transfer.created', 'transfer.reversed', 'transfer.updated',
         'charge.dispute.closed', 'charge.dispute.created', 'charge.dispute.funds_reinstated', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated', 'radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated', 'review.closed', 'review.opened',
-        'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
+        'balance.available', 'balance_settings.updated', 'payout.canceled', 'payout.created', 'payout.failed', 'payout.paid', 'payout.reconciliation_completed', 'payout.updated', 'source.chargeable', 'topup.canceled', 'topup.created', 'topup.failed', 'topup.succeeded',
         'climate.order.canceled', 'climate.order.created', 'climate.order.delayed', 'climate.order.delivered', 'climate.order.product_substituted', 'climate.product.created', 'climate.product.pricing_updated',
         'financial_connections.account.created', 'financial_connections.account.deactivated', 'financial_connections.account.disconnected', 'financial_connections.account.reactivated',
         'financial_connections.account.refreshed_balance', 'financial_connections.account.refreshed_ownership', 'financial_connections.account.refreshed_transactions',
@@ -67,6 +67,9 @@ final class Events
 
     /** @var (Closure(PaymentIntent): void)|null What follows from a payment, such as the dispute of a test card. */
     public ?Closure $afterPayment = null;
+
+    /** @var (Closure(Refund): void)|null What follows from a refund that begins or changes. */
+    public ?Closure $afterRefund = null;
 
     /** @var (Closure(string, array<array-key, mixed>, string|null): void)|null Hears of what only has a thin event. */
     public ?Closure $afterThin = null;
@@ -321,6 +324,9 @@ final class Events
         if ($this->sendsRefundEvents() || $this->sendsRefundEventsElsewhere()) {
             $this->record('refund.created', $refund, new stdClass, ! $this->sendsRefundEvents());
         }
+        if ($refund instanceof Refund && $this->afterRefund !== null) {
+            ($this->afterRefund)($refund);
+        }
     }
 
     /**
@@ -342,6 +348,9 @@ final class Events
         $type = $hasFailed($refund) && ! $hasFailed($before) ? 'refund.failed' : 'refund.updated';
         $event = $isForAll || $this->sendsRefundEventsElsewhere() ? $this->record($type, $refund, $shown, ! $isForAll) : null;
         $older = $this->record('charge.refund.updated', $refund, $shown);
+        if ($refund instanceof Refund && $this->afterRefund !== null) {
+            ($this->afterRefund)($refund);
+        }
 
         return $isForAll ? $event : $older;
     }

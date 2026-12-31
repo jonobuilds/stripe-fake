@@ -16,7 +16,7 @@ const AGREED_LATER = ['mandate_data' => ['customer_acceptance' => ['type' => 'of
 /** A setup that waits for the customer on the page of the provider. */
 function savingBy(string $type, array $extra = AGREED_LATER): SetupIntent
 {
-    return stripe()->setupIntents->create($extra + ['customer' => customer(), 'confirm' => true, 'return_url' => 'https://example.com/back', 'payment_method_data' => ['type' => $type, 'billing_details' => ['name' => 'Ada', 'email' => 'ada@example.com']]] + ($type === 'klarna' ? ['payment_method_options' => ['klarna' => ['currency' => 'gbp', 'subscriptions' => [['interval' => 'month', 'reference' => 'plan']]]]] : []) + methodTypes($type));
+    return stripe()->setupIntents->create($extra + ['customer' => customer(), 'confirm' => true, 'return_url' => 'https://example.com/back', 'payment_method_data' => ['type' => $type, 'billing_details' => ['name' => 'Ada', 'email' => 'ada@example.com']]] + ($type === 'klarna' ? ['payment_method_options' => ['klarna' => ['currency' => 'gbp', 'subscriptions' => [['interval' => 'month', 'next_billing' => ['amount' => 2000, 'date' => '2027-02-01'], 'reference' => 'plan']]]]] : []) + methodTypes($type));
 }
 
 /** @return array{string, string} A customer who has saved this type, which is their default, and the ID of the payment method. */

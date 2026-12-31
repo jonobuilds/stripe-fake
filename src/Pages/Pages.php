@@ -27,6 +27,7 @@ use JonoBuilds\StripeFake\Server\Answer;
 use JonoBuilds\StripeFake\SetupIntent;
 use JonoBuilds\StripeFake\SetupIntents;
 use JonoBuilds\StripeFake\StripeError;
+use JonoBuilds\StripeFake\ThreeDSecureAuthentications;
 
 /**
  * The pages that a person can open in a browser, for the local server. PageAddresses says where.
@@ -62,6 +63,7 @@ final readonly class Pages
         Accounts $accounts,
         ExchangeRates $rates,
         private Mandates $mandates,
+        private ThreeDSecureAuthentications $authentications,
     ) {
         $this->banks = new BankScreen($inside);
         $this->dashboard = new DashboardScreen($library, $accounts, $inside, $events, $rates);
@@ -121,6 +123,11 @@ final readonly class Pages
             $session = $this->library->onAnyAccount('account_session', $match[1]);
 
             return $session === null || ! in_array($match[2], DashboardScreen::COMPONENTS, true) ? null : fn (string $method, array $query, array $form): Answer => $this->dashboard->component($session, $match[2], $method, $query, $form);
+        }
+        if (preg_match('#^/(authenticate|fingerprint)/(tdsa_[^/]+)$#', $path, $match) === 1) {
+            $one = $this->library->onAnyAccount(ThreeDSecureAuthentications::KIND, $match[2]);
+
+            return $one === null ? null : fn (string $method, array $query, array $form): Answer => $match[1] === 'fingerprint' ? new Answer(200, '<!doctype html><title>3D Secure</title>', ['Content-Type' => 'text/html; charset=utf-8']) : $this->challenge($one, $method, $form);
         }
         if (preg_match('#^/authenticate/([^/]+)$#', $path, $match) === 1) {
             $one = $this->payments->onAnyAccount($match[1]) ?? $this->setups->onAnyAccount($match[1]);
@@ -197,6 +204,30 @@ final readonly class Pages
         } catch (StripeFakeException|StripeError $problem) {
             return Html::say('This link does not work', $problem->getMessage(), status: 404);
         }
+    }
+
+    /**
+     * The page of the bank for 3D Secure without a payment, which an application shows in a frame.
+     *
+     * @link https://docs.stripe.com/payments/3d-secure/standalone-three-d-secure
+     *
+     * @param  array<array-key, mixed>  $form
+     */
+    private function challenge(Record $one, string $method, array $form): Answer
+    {
+        Words::speak('auto');
+        if ($one->text('status') !== 'requires_challenge') {
+            return Html::inFrame(Html::say('There is nothing to approve', Words::in('The status is {status}.', ['status' => $one->text('status') ?? ''])));
+        }
+        if ($method !== 'POST') {
+            $this->authentications->open($one);
+
+            return Html::inFrame(CardForm::approve('card', ! isset($one->values['amount']) ? '' : Words::in('To pay: {amount}', ['amount' => Html::money($one->number('amount'), $one->text('currency') ?? '')])));
+        }
+        $isApproved = Html::text($form, 'do') === 'approve';
+        $this->authentications->answer($one->id, $isApproved);
+
+        return Html::inFrame(Html::say($isApproved ? 'Approved' : 'Refused', 'Your application learns it from a webhook, or when it looks the payment up.'));
     }
 
     /**

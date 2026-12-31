@@ -221,6 +221,46 @@ public function failsAuthentication(): void
 
 The error code is `setup_intent_authentication_failure`. For a payment method that opens a page it can be another one, such as `payment_method_customer_decline` for iDEAL.
 
+## 3D Secure without a payment
+
+### browserAuthentication() <Badge type="info" text="Since 0.15.0" /> {#browser-authentication}
+
+The `browserAuthentication` method acts for a customer whose bank asks them something, for an authentication made with `three_d_secure/authentications`. Pass it the ID of an authentication at `requires_challenge`, and call one of the two methods below on what it returns:
+
+```php
+$stripe->browserAuthentication($authentication->id)->completes();
+```
+
+```php [Signature]
+public function browserAuthentication(string $authentication): BrowserAuthentication
+```
+
+The guide shows [a whole test](/guide/payments#3d-secure-without-a-payment).
+
+### browserAuthentication()->completes() <Badge type="info" text="Since 0.15.0" /> {#browser-authentication-completes}
+
+The `completes` method makes the customer pass. The status becomes `succeeded` and the outcome `authenticated`:
+
+```php
+$stripe->browserAuthentication($authentication->id)->completes();
+```
+
+```php [Signature]
+public function completes(): void
+```
+
+### browserAuthentication()->fails() <Badge type="info" text="Since 0.15.0" /> {#browser-authentication-fails}
+
+The `fails` method makes the customer not pass. The status becomes `failed` and the outcome `denied`:
+
+```php
+$stripe->browserAuthentication($authentication->id)->fails();
+```
+
+```php [Signature]
+public function fails(): void
+```
+
 ## Checkout and payment links
 
 ### checkout() <Badge type="info" text="Since 0.5.0" /> {#checkout}

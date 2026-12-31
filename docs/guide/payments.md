@@ -84,6 +84,32 @@ $stripe->browser($payment->id)->failsAuthentication();     // requires_payment_m
 With `off_session` set to `true`, `one_off` or `recurring`, nobody can approve the payment. Stripe then answers with a 402 and the code `authentication_required`, so stripe-php throws a `CardException`. The fake does the same.
 :::
 
+### Asking for 3D Secure <Badge type="info" text="Since 0.15.0" /> {#asking-for-3d-secure}
+
+Your application can ask for authentication itself, with `payment_method_options[card][request_three_d_secure]` set to `any` or `challenge`. It works on payments, setups, subscriptions, invoices and Checkout Sessions. The payment then waits with `requires_action` for every card that can be authenticated, `pm_card_visa` too.
+
+When another provider authenticated the customer, send the result in `payment_method_options[card][three_d_secure]`. The payment then asks nobody.
+
+### 3D Secure without a payment <Badge type="info" text="Since 0.15.0" /> {#3d-secure-without-a-payment}
+
+With `three_d_secure/authentications` you authenticate a customer on Stripe and charge the card somewhere else. The outcome depends on the test card, as at Stripe. When the bank wants to ask the customer, act for them:
+
+```php
+$authentication = $client->threeDSecure->authentications->create([
+    'amount' => 2000,
+    'currency' => 'eur',
+    'message_category' => 'payment_authentication',
+    'payment_method' => 'pm_card_threeDSecure2Required',
+    'channel' => ['type' => 'browser', 'browser' => $browser],
+]);
+$client->threeDSecure->authentications->submit($authentication->id); // requires_challenge
+
+$stripe->browserAuthentication($authentication->id)->completes(); // succeeded
+$stripe->browserAuthentication($authentication->id)->fails();     // or failed
+```
+
+Stripe sends an event for each step, such as `three_d_secure.authentication.succeeded`. On the [local server](/guide/local-server#pages-in-a-browser), `challenge_url` opens a page where you choose the answer.
+
 ## Payments in the browser
 
 With Stripe.js, the customer pays in their browser and your application makes no request. It learns the result by looking the payment up, or from a [webhook](/guide/webhooks).
@@ -174,6 +200,31 @@ $stripe->nextCapture()->isRejected();
 ```
 
 stripe-php throws an `InvalidRequestException` and no money is taken. The payment becomes `canceled`, and Stripe sends the events `charge.expired` and `payment_intent.canceled`.
+
+## Order details <Badge type="info" text="Since 0.15.0" /> {#order-details}
+
+Card networks charge some businesses less when they know what was sold. The fake takes the line items, tax and shipping in `amount_details` and the references in `payment_details`, on a payment and on its capture. As at Stripe, a payment is refused when the parts do not add up to its amount.
+
+`amount_details_line_items` lists the lines again.
+
+## Tax of a payment <Badge type="info" text="Since 0.15.0" /> {#tax-of-a-payment}
+
+Give a payment a tax calculation in `hooks`, and Stripe records the tax once the payment succeeds. A refund takes its share back:
+
+```php
+$stripe->chargesTax(20);
+$calculation = $client->tax->calculations->create([/* ... */]);
+
+$payment = $client->paymentIntents->create([
+    'amount' => $calculation->amount_total,
+    'hooks' => ['inputs' => ['tax' => ['calculation' => $calculation->id]]],
+    // ...
+]);
+
+$client->tax->associations->find(['payment_intent' => $payment->id])->tax_transaction_attempts;
+```
+
+A calculation that expired, or that another payment used, gives an attempt with the status `errored` and the reason.
 
 ## Minimum amounts
 
