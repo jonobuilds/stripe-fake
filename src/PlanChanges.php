@@ -676,7 +676,9 @@ final readonly class PlanChanges
             $invoice->fail();
         }
 
-        $this->billing->applyBalance($invoice);
+        // The classic billing mode tells of the credit and of the end of the debt in one event. Checked in Stripe test mode on 2026-12-31.
+        $endsDebt = $invoice->status === 'paid' && $invoice->payment === null && $subscription->isClassic();
+        $this->billing->applyBalance($invoice, $endsDebt);
         foreach ($new as $item) {
             $this->discounts->replace([], $item->discounts, $subscription->now());
             $this->billing->addItem($item);

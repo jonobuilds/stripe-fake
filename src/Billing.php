@@ -191,12 +191,12 @@ final class Billing
      * @link https://docs.stripe.com/billing/customer/balance
      * @link https://docs.stripe.com/api/customer_balance_transactions/object#customer_balance_transaction_object-type
      */
-    public function applyBalance(Invoice $invoice): void
+    public function applyBalance(Invoice $invoice, bool $endsDebt = false): void
     {
         $left = $invoice->carriedOver();
         $used = $invoice->balanceChange() - $left;
         if ($left === 0 || $invoice->reason === 'manual' || $invoice->subscription?->isClassic() !== false) {
-            $this->moveBalance($invoice, ['applied_to_invoice' => $used, 'invoice_too_small' => $left]);
+            $this->moveBalance($invoice, ['applied_to_invoice' => $used, 'invoice_too_small' => $left], endsDebt: $endsDebt);
 
             return;
         }
@@ -209,9 +209,10 @@ final class Billing
     }
 
     /** @param  array<'applied_to_invoice'|'invoice_too_small'|'unapplied_from_invoice', int>  $amounts  By type. */
-    private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false): void
+    private function moveBalance(Invoice $invoice, array $amounts, bool $isToldTwice = false, bool $endsDebt = false): void
     {
         $before = clone $invoice->customer;
+        $invoice->customer->isDelinquent = $invoice->customer->isDelinquent && ! $endsDebt;
         foreach (array_filter($amounts) as $type => $amount) {
             $invoice->customer->addToBalance($amount, $invoice->currency, $type, $invoice);
         }
