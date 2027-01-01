@@ -15,6 +15,7 @@ Your application needs no change, because it talks to Stripe and not to the fake
 
 ## Medium impact changes
 
+- [Retries left on by another test](#retries-left-on)
 - [Tests that could never fail](#tests-that-could-never-fail)
 - [Answers that get lost](#answers-that-get-lost)
 - [Cards that Stripe always declines](#cards-that-stripe-always-declines)
@@ -62,6 +63,14 @@ $stripe->deliverWebhooks($toYourConnectEndpoint, secret: 'whsec_connect', connec
 ```
 
 If one address with one secret takes both, use `connect: null`. [Read more](/guide/connect#webhooks-of-connected-accounts).
+
+### Retries left on by another test {#retries-left-on}
+
+**Likelihood of impact: medium** if you use Laravel Cashier or `Stripe::setMaxNetworkRetries()`
+
+The fake puts the settings of the `Stripe` class back after each test, and the retries also after each webhook that `deliverWebhooks` sends. If `toHaveCapturedOnce` fails now, retries from somewhere else hid that the customer can pay twice. Give the payment an idempotency key.
+
+If your application sets its key or retries only once for all tests, do that before you install the fake. [Read more](/guide/connection-problems#retries-that-another-part-of-your-application-turns-on).
 
 ### Tests that could never fail
 
