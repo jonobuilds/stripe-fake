@@ -30,17 +30,25 @@ final class CapabilityRules
         if ($name === 'legacy_payments') {
             throw StripeError::refusedValue('The legacy_payments capability has been deprecated. Please request one or more of the following capabilities instead: transfers. You can also visit '.self::GUIDE.' to learn more.', $param);
         }
-        self::$countries ??= require __DIR__.'/capability-countries.php';
-        if (isset(self::$countries[$name]) && ! in_array($country, explode(' ', self::$countries[$name]), true)) {
+        $countries = self::countries()[$name] ?? null;
+        if ($countries !== null && ! in_array($country, explode(' ', $countries), true)) {
             throw StripeError::refusedValue("The {$name} capability is not requestable for accounts in {$country}.", $param);
         }
     }
 
     public static function takesCards(string $country): bool
     {
-        self::$countries ??= require __DIR__.'/capability-countries.php';
+        return in_array($country, explode(' ', self::countries()['card_payments'] ?? $country), true);
+    }
 
-        return in_array($country, explode(' ', self::$countries['card_payments'] ?? $country), true);
+    /** @return array<string, string> */
+    private static function countries(): array
+    {
+        /** @var array<string, string> $read */
+        $read = self::$countries ?? require __DIR__.'/capability-countries.php';
+        self::$countries = $read;
+
+        return $read;
     }
 
     /**

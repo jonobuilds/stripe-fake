@@ -24,8 +24,8 @@ final class OtherValueRules
             '/^(amount_tip|(process|collect)_config\[tipping\]\[amount_eligible\])$/' => [0, 99_999_999],
             '/^amount$/' => [1, 99_999_999],
         ],
-        '#^/v1/treasury/outbound_(payments|transfers)$#' => ['/^amount$/' => [1, 9_999_999_999]],
-        '#^/v1/treasury/inbound_transfers$#' => ['/^amount$/' => [PHP_INT_MIN, 9_999_999_999]], // It says something else about 0.
+        '#^/v1/treasury/outbound_transfers$#' => ['/^amount$/' => [1, 9_999_999_999]],
+        '#^/v1/treasury/(inbound_transfers|outbound_payments)$#' => ['/^amount$/' => [PHP_INT_MIN, 9_999_999_999]], // It says something else about 0.
         '#^/v1/test_helpers/treasury/received_(credits|debits)$#' => ['/^amount$/' => [1, 9_999_999_999]],
         '#^/v1/issuing/cardholders#' => ['/^individual\[dob\]\[day\]$/' => [1, 31], '/^individual\[dob\]\[month\]$/' => [1, 12]],
         '#^/v1/issuing/disputes#' => ['/^amount$/' => [1, 99_999_999]],

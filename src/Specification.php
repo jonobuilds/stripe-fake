@@ -34,7 +34,6 @@ final class Specification
         'coupon' => ['applies_to', 'currency_options'],
         'customer' => ['cash_balance', 'tax'],
         'customer.shipping' => ['carrier', 'tracking_number'], // Only a payment has them. Checked in Stripe test mode on 2026-12-29.
-
         'identity.verification_report.document' => ['dob', 'expiration_date', 'number'],
         'identity.verification_report.id_number' => ['dob', 'id_number'],
         'identity.verification_session' => ['provided_details', 'verified_outputs'],
@@ -69,6 +68,9 @@ final class Specification
         'treasury.transaction' => ['entries', 'flow_details'],
         'treasury.transaction_entry' => ['flow_details'],
     ];
+
+    /** Hidden until a business or a person in Japan has them. */
+    private const JAPANESE = ['address_kana' => true, 'address_kanji' => true];
 
     /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16, and on 2026-12-30. */
     private const ALWAYS_WHOLE = ['charge.payment_method_details.card.three_d_secure', 'mandate.payment_method_details.card', 'payment_intent.amount_details'];
@@ -116,6 +118,8 @@ final class Specification
         if (isset($values['fraud_challenges'])) { // Stripe only shows them once there is one.
             $hidden = array_diff($hidden, ['fraud_challenges']);
         }
+
+        $hidden = array_filter($hidden, fn (string $name): bool => ! isset(self::JAPANESE[$name], $values[$name]));
 
         return self::filled(array_diff_key(self::fields($kind, $version), array_flip($hidden)), $values, $version, $kind);
     }
@@ -427,7 +431,7 @@ final class Specification
      */
     private static function hiddenIn(string $of, array $values): array
     {
-        $hidden = array_flip(self::HIDDEN[$of] ?? []);
+        $hidden = array_diff_key(array_flip(self::HIDDEN[$of] ?? []), array_intersect_key(self::JAPANESE, array_filter($values, is_array(...))));
 
         return isset($values['credit_balance_transaction']) ? array_diff_key($hidden, ['credit_balance_transaction' => 0]) : $hidden; // Of billing credits, once an invoice is final.
     }

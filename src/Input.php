@@ -127,11 +127,11 @@ final class Input
         }
         if ($value === '') {
             // An update takes it for any text, whatever the specification says. Checked in Stripe test mode on 2026-12-28.
-            $isUpdate = $type[0] === 's' && ! str_starts_with($request->path, '/v1/terminal/configurations/') && preg_match('#^/v1/([a-z_/]+|accounts/[^/]+/persons)/[^/]+$#', $request->path) === 1 && ! Specification::isEndpoint("POST {$request->path}");
+            $isUpdate = $type[0] === 's' && ! str_starts_with($request->path, '/v1/terminal/configurations/') && preg_match('#^/v1/([a-z_/]+|accounts/[^/]+/(?:persons|external_accounts))/[^/]+$#', $request->path) === 1 && ! Specification::isEndpoint("POST {$request->path}");
 
             $isCleared = $isUpdate || ($request->path === '/v1/subscription_schedules' && str_ends_with($name, '[default_payment_method]')); // The card of a schedule too. Checked in Stripe test mode on 2027-01-01.
 
-            $isCleared = $isCleared || (preg_match('#^/v1/accounts/[^/]+/persons$#', $request->path) === 1 && AccountValueRules::canBeEmpty($name));
+            $isCleared = $isCleared || (preg_match('#^/v1/accounts/[^/]+/persons$#', $request->path) === 1 && AccountValueRules::canBeEmpty($name)) || ($request->path === '/v1/transfers' && $name === 'description');
 
             return $isCleared || ($name === 'limit' && $request->method === 'GET') || str_contains(explode(':', $type)[0], '?') ? null : throw match ($type[0]) { // Checked in Stripe test mode on 2027-01-01.
                 'i' => StripeError::notAnInteger($name, ''),

@@ -38,13 +38,14 @@ final class AccountRequirements
 
     /**
      * What Stripe asks for only because of one capability, which does not keep the others from working.
-     * Checked in Stripe test mode on 2027-01-01 with accounts in the United States, Great Britain and Germany.
+     * Checked in Stripe test mode on 2027-01-01 with accounts in the United States, Great Britain, Germany, France, Australia and Japan.
      *
      * @var array<string, array{individual?: Paths, company?: Paths, later?: Paths}> Of 'later', only an individual is asked.
      */
     private const EXTRA = [
         'afterpay_clearpay_payments' => ['individual' => ['business_profile' => 'support_email support_phone'], 'company' => ['business_profile' => 'support_email support_phone', 'representative.relationship' => 'executive']],
         'app_distribution' => ['individual' => ['business_profile' => 'name']],
+        'au_becs_debit_payments' => ['company' => ['representative.relationship' => 'executive']],
         'bacs_debit_payments' => ['individual' => ['business_profile' => 'support_email'], 'company' => ['business_profile' => 'support_email']],
         'bizum_payments' => ['individual' => ['individual' => 'id_number']],
         'card_issuing' => ['individual' => self::REVENUE, 'company' => self::REVENUE + self::OWNERS],
@@ -184,6 +185,14 @@ final class AccountRequirements
         $due = $extra[$type === 'individual' ? 'individual' : 'company'] ?? [];
         if ($type === null) { // Before that, Stripe cannot know which people it has to ask for.
             $due = array_filter($due, fn (string $inside): bool => preg_match('/^(business_profile|settings)\b/', $inside) === 1, ARRAY_FILTER_USE_KEY);
+        }
+
+        if ($name === 'vipps_payments' && isset($due['company.address'])) {
+            $due = match ($this->account->text('country')) {
+                'US', 'AU' => ['company.address' => 'city line1 postal_code state'],
+                'JP' => array_fill_keys(['company.address_kana', 'company.address_kanji'], 'city line1 postal_code state town'),
+                default => $due,
+            };
         }
 
         return ['due' => $due, 'later' => $type === 'individual' ? $extra['later'] ?? [] : [], 'alternatives' => []];

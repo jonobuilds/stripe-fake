@@ -547,7 +547,8 @@ final class Accounts implements Deadlines, Endpoints
     {
         foreach (['business_profile.support_phone', 'company.phone', 'individual.phone'] as $path) {
             $number = Tree::get($given, $path);
-            if (is_string($number) && $number !== '') {
+            $isKept = $path === 'company.phone' && $number === '0000000000'; // Stripe's test number stays as it is for a business.
+            if (is_string($number) && $number !== '' && ! $isKept) {
                 $given = Library::named(Tree::set($given, $path, AccountDefaults::phone($number, str_replace('.', '[', $path).']', $country)));
             }
         }
@@ -1212,12 +1213,14 @@ final class Accounts implements Deadlines, Endpoints
 
         $secret = Id::make('accs_secret_');
         foreach ($off as $name => $component) { // What a component can do unless the request says otherwise. Checked in Stripe test mode on 2027-01-01.
-            $features = is_array($component) ? $component['features'] ?? null : null;
-            $isOn = ($components[$name]['enabled'] ?? null) === true;
-            foreach (is_array($features) ? array_keys($features) : [] as $feature) {
-                $off[$name]['features'][$feature] = in_array($feature, ['capture_payments', 'dispute_management', 'refund_management', 'smart_disputes_management'], true)
+            $component = is_array($component) ? $component : [];
+            $isOn = (Tree::map($components, $name)['enabled'] ?? null) === true;
+            $features = [];
+            foreach (array_keys(Tree::map($component, 'features')) as $feature) {
+                $features[$feature] = in_array($feature, ['capture_payments', 'dispute_management', 'refund_management', 'smart_disputes_management'], true)
                     || ($feature === 'external_account_collection' && ($isOn || ! in_array($name, ['balances', 'financial_account', 'payouts'], true)));
             }
+            $off[$name] = ($features === [] ? [] : ['features' => $features]) + $component;
         }
         $components = array_replace_recursive($off, $components);
         $this->library->add(new Record('account_session', $secret, null, ['account' => $id, 'components' => json_decode((string) json_encode($components), true), 'expires_at' => Clock::now() + 60 * 60]));

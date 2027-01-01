@@ -731,7 +731,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         $currency = is_string($given['currency'] ?? null) ? $given['currency'] : '';
         Currencies::ensure($currency, 'currency');
         if (strtolower($currency) !== 'usd') {
-            throw StripeError::rule("Currently the {$currency} currency is not supported. Only usd for `us_bank_account` payment method type is supported.", 'currency');
+            throw StripeError::rule("Currently the {$currency} currency is not supported. Only usd for `us_bank_account` payment method type is supported.");
         }
 
         return $amount;
@@ -773,7 +773,9 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             $result = $number === $bank['account_number'] ? $what : $result;
         }
 
-        return [self::details($bank['account_number'], $bank['routing_number'], $billing, $network, $bank), $result];
+        $words = array_filter($bank, is_string(...));
+
+        return [self::details($words['account_number'] ?? '', $words['routing_number'] ?? '', $billing, $network, $bank), $result];
     }
 
     /**

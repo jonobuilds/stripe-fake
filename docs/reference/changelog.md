@@ -13,7 +13,7 @@ The local server has its own version on npm. From 0.11.0 on, it is next to the d
 
 Not released yet · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.17.0...main)
 
-For stripe-fake 0.18.0, thousands of requests were sent to Stripe test mode and to the fake, each with one parameter changed, and the answers were compared. Where the fake took something that Stripe refuses, a test could pass although the application was wrong. Most of those places are closed now.
+For stripe-fake 0.18.0, thousands of requests were sent to Stripe test mode and to the fake, each with one parameter changed, and the answers were compared: payments and billing first, then Connect, Issuing, Treasury and Terminal. Where the fake took something that Stripe refuses, a test could pass although the application was wrong. Most of those places are closed now.
 
 Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrade#upgrade-0-18) shows the ones that can.
 
@@ -24,6 +24,8 @@ Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrad
 - **Previews of invoices for customers who don't exist yet**, with `invoices->createPreview()` and `customer_details`.
 - **The link to Stripe's documentation** in each error that has one, as `doc_url`.
 - A quote can name the connected account that issues its invoices.
+- **A preview of a new subscription counts from the day you choose**, with `billing_cycle_anchor` in `subscription_details`.
+- **What one payment method needs from a connected account** is in its `requirements`, such as a support email for Bacs Direct Debit. The others work in the meantime.
 
 ### Fixed
 
@@ -51,6 +53,22 @@ Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrad
 - Lines of an invoice are worded as Stripe words them: `1 × Gold (at $20.00 / month)`, `2 × Gold (Tier 2 at $0.80 / month)` or `Free trial for 1 × Gold`.
 - `due_date` and `days_until_due` are refused on an invoice that is not sent, and `days_until_due` in a schedule that does not send its invoices.
 - An invoice item needs an amount or a price.
+
+- The `effective_at` of a credit note has to be after its invoice was finalized.
+
+**Connected accounts**
+
+- A capability has to exist in the country of the account, and `card_payments` and `transfers` have to be requested together where Stripe wants that. An account with the smaller dashboard or none needs `transfers`.
+- Details of accounts and people are checked: countries, dates, phone numbers, IP addresses, web addresses, tax numbers, statement descriptors and Japanese addresses. Phone numbers are returned as `+14155552671`.
+- An account has one representative. A person without a role does not need to be verified, and says so in `verification.details`.
+- The days of a payout schedule need the interval that they belong to.
+- An account session shows what each component can do by default.
+
+**Issuing, Treasury and Terminal**
+
+- Addresses, phone numbers, currencies, spending limits and the details of a purchase have Stripe's limits.
+- Money in and out of a financial account needs complete bank details, and an address for a wire.
+- Locations, readers, their configurations and what a reader shows are checked as at Stripe.
 
 **Customers and the portal**
 

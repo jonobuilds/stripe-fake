@@ -55,7 +55,11 @@ final class SellerFrame
     public function open(string $component, array $settings = [], ?array $form = null): Answer
     {
         // A session ends after an hour, so each page has a new one.
-        $secret = $this->post('account_sessions', ['account' => $this->id, 'components' => array_map(fn (array $features): array => ['enabled' => 'true'] + ($features === [] ? [] : ['features' => array_fill_keys($features, 'true')]), $this->components)], isOwn: true)['client_secret'];
+        $components = array_map(fn (array $features): array => ['enabled' => 'true'] + ($features === [] ? [] : ['features' => array_fill_keys($features, 'true')]), $this->components);
+        if (isset($components['financial_account']['features'])) { // On by default.
+            $components['financial_account']['features'] += ['external_account_collection' => 'false'];
+        }
+        $secret = $this->post('account_sessions', ['account' => $this->id, 'components' => $components], isOwn: true)['client_secret'];
 
         return $this->server->answer(new Request($form === null ? 'GET' : 'POST', "/connect/{$secret}/{$component}".($settings === [] ? '' : '?'.http_build_query($settings)), $form === null ? [] : ['content-type' => 'application/x-www-form-urlencoded'], http_build_query($form ?? [])));
     }

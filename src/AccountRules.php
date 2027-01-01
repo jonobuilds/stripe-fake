@@ -86,7 +86,7 @@ final class AccountRules
             self::ensureJapanese(Tree::map($given, $of));
         }
         self::ensureAgreed($account, $given);
-        if (isset($given['business_profile']['monthly_estimated_revenue']) && ! in_array($country, ['BR', 'IN'], true)) {
+        if (isset(Tree::map($given, 'business_profile')['monthly_estimated_revenue']) && ! in_array($country, ['BR', 'IN'], true)) {
             throw StripeError::refusedValue("business_profile[monthly_estimated_revenue] is not supported for accounts in the country {$country}.", 'business_profile[monthly_estimated_revenue]');
         }
         $currency = $given['default_currency'] ?? null;
