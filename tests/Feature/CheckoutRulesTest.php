@@ -57,7 +57,7 @@ it('refuses a Checkout Session whose settings do not fit together', function (st
 
     expect(saidOfSession($mode, $query))->toBe($message);
 })->with([
-    ['payment', 'submit_type=subscribe', 'You can not pass `submit_type: \'subscribe\'` in `payment` mode.', '2024-06-20'],
+    ['payment', 'submit_type=subscribe', 'You can not pass `submit_type: \'subscribe\'` in `payment` mode.', '2024-09-30'],
     ['subscription', 'submit_type=pay', 'You can not pass `submit_type: \'pay\'` in `subscription` mode.'],
     ['setup', 'submit_type=pay', 'You can not pass `submit_type` in `setup` mode.'],
     ['payment', 'payment_method_collection=always', 'You can only set `payment_method_collection` if there are recurring prices.'],
@@ -102,7 +102,7 @@ it('refuses a payment link whose settings do not fit together', function (bool $
 
     expect(saidOfLink($recurs, $query))->toBe($message);
 })->with([
-    [false, 'submit_type=subscribe', '`submit_type: \'subscribe\'` can only be used if the payment link contains recurring prices.', '2024-06-20'],
+    [false, 'submit_type=subscribe', '`submit_type: \'subscribe\'` can only be used if the payment link contains recurring prices.', '2024-09-30'],
     [false, 'payment_method_collection=always', '`payment_method_collection` can only be used if the payment link contains recurring prices.'],
     [false, 'payment_method_types[0]=eps', 'Invalid currency options `usd`. The payment method `eps` only supports the following currencies: `eur`.'],
     [false, 'after_completion[type]=redirect', 'Missing required param: after_completion[redirect].'],
@@ -118,7 +118,7 @@ it('refuses a payment link whose settings do not fit together', function (bool $
 ]);
 
 it('checks a payment link again when it changes', function () {
-    onlySince('2024-06-20');
+    onlySince('2024-09-30');
     $link = stripe()->paymentLinks->create(sold(recurs: true));
 
     expect(said(fn () => stripe()->paymentLinks->update($link->id, ['submit_type' => 'pay'])))->toContain('does not contain any recurring prices')
