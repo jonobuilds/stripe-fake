@@ -183,6 +183,9 @@ final readonly class Credits implements Deadlines, Endpoints
         $owner = $this->customer($customer, $request);
         $now = $owner->now();
         $amount = is_array($given['amount'] ?? null) ? $given['amount'] : [];
+        if (Tree::get($given, 'applicability_config.scope.price_type') !== null && Tree::get($given, 'applicability_config.scope.prices') !== null) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::refusedValue('You may only specify one of these parameters: price_type, prices.', 'applicability_config[scope][price_type]');
+        }
         $money = is_array($amount['monetary'] ?? null) ? $amount['monetary'] : throw StripeError::missingParameter('amount[monetary]');
         if (! is_int($money['value'] ?? null) || $money['value'] < 1) {
             throw StripeError::rule('The amount of a credit grant has to be at least 1.', 'amount[monetary][value]', 'parameter_invalid_integer');

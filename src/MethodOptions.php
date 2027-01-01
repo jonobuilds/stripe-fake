@@ -183,7 +183,7 @@ final class MethodOptions
         }
     }
 
-    private static function ensureTarget(string $date, string $name): void
+    public static function ensureTarget(string $date, string $name): void
     {
         $utc = new DateTimeZone('UTC');
         $target = DateTimeImmutable::createFromFormat('!Y-m-d', $date, $utc);
@@ -196,7 +196,7 @@ final class MethodOptions
         }
     }
 
-    private static function ensurePrefix(string $type, string $prefix, string $name): void
+    public static function ensurePrefix(string $type, string $prefix, string $name): void
     {
         if (strlen($prefix) > 12) {
             throw StripeError::refusedValue("{$name} has at most 12 characters.", $name);

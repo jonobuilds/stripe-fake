@@ -156,7 +156,7 @@ final readonly class Subscriptions implements Endpoints
         $subscription = new Subscription($customer->id, $currency, $items, $now, $trialEnd, $account, $mode);
         $subscription->followClock($customer);
         $subscription->description = $this->description($params, $params->notEmpty('description'));
-        $subscription->metadata = Metadata::merge([], $params->map('metadata'));
+        $subscription->metadata = $params->isEmpty('metadata') ? [] : Metadata::merge([], $params->map('metadata')); // Unlike others, it takes an empty one. Checked in Stripe test mode on 2027-01-01.
         $subscription->defaultPaymentMethod = $this->card($params, $params->notEmpty('default_payment_method'), $customer, $currency)?->id;
         $subscription->defaultSource = $this->source($params, $customer);
         $this->terms->collection($subscription, $params);
@@ -1112,7 +1112,7 @@ final readonly class Subscriptions implements Endpoints
         if ($option !== null && $option !== '' && $this->library->record(FeedbackOptions::KIND, $option, $subscription->account) === null) {
             throw StripeError::noSuch(400, 'feedback option', $option, $details->name('feedback_option'));
         }
-        if (($comment ?? $feedback ?? $option) !== null && ! $isEnding && $subscription->canceledAt === null) {
+        if ((string) $comment.$feedback.$option !== '' && ! $isEnding && $subscription->canceledAt === null) {
             throw StripeError::billingRule('Only a subscription that has ended, or is set to end, takes cancellation_details.');
         }
         $subscription->cancellationComment = $comment === '' ? null : $comment ?? $subscription->cancellationComment;

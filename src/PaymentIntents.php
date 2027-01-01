@@ -160,6 +160,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         StatementDescriptor::ensureNoCard($params, $payment->types);
         $payment->types->ensureFor($params, $currency, $payment->captureMethod, $payment->customer);
         $payment->types->ensureSaves($payment->setupFutureUsage);
+        $payment->types->ensurePayTo($amount, $payment->setupFutureUsage);
         $payment->types = $payment->types->forAmount($amount, $currency);
 
         $confirm = $params->boolean('confirm');
@@ -170,7 +171,8 @@ final class PaymentIntents implements Deadlines, Endpoints
         $this->ensureCardOptions($payment, $params, $confirm);
         $this->ensureChargeable($amount, $currency, $params, $request->account());
         foreach ($confirm ? [] : ['error_on_requires_action', 'mandate', 'mandate_data', 'off_session', 'return_url'] as $name) {
-            if ($params->has($name)) {
+            $isOff = in_array($name, ['error_on_requires_action', 'off_session'], true) && $params->string($name) === 'false'; // Checked in Stripe test mode on 2027-01-01.
+            if ($params->has($name) && ! $isOff) {
                 throw StripeError::onlyWhenConfirming($name);
             }
         }
@@ -331,6 +333,10 @@ final class PaymentIntents implements Deadlines, Endpoints
             throw $error->about($payment, $version);
         }
 
+        if ($payment->automaticPaymentMethods !== null && $params->has('allowed_payment_method_types')) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::rule("The `allowed_payment_method_types` parameter can't be used with PaymentIntents created with Dynamic Payment Methods.");
+        }
+
         // Everything is read before anything changes, so that a refused update leaves the payment as it was.
         $amount = $params->string('amount');
         $amount = match ($amount) {
@@ -370,6 +376,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         }
         $types->ensureFor($params, $currency, $captureMethod, $customer);
         $types->ensureSaves($usage);
+        $types->ensurePayTo($amount, $usage);
         $types = $payment->invoice === null ? $types->forAmount($amount, $currency) : $types;
         $previousCustomer = $payment->customer;
         $payment->customer = $customer;
@@ -684,12 +691,15 @@ final class PaymentIntents implements Deadlines, Endpoints
         return $this->vault->card($payment->paymentMethod);
     }
 
+    public function payerOf(PaymentIntent $payment): ?Customer
+    {
+        return $payment->customer === null ? null : $this->vault->customer($payment->customer, $payment->account);
+    }
+
     /** Where Stripe can write to the customer who paid. */
     public function emailOf(PaymentIntent $payment): ?string
     {
-        $customer = $payment->customer === null ? null : $this->vault->customer($payment->customer, $payment->account);
-
-        return $customer->email ?? $this->methodOf($payment)?->billingDetails->email();
+        return $this->payerOf($payment)->email ?? $this->methodOf($payment)?->billingDetails->email();
     }
 
     /** The name of the test card that a payment uses. */
@@ -1239,7 +1249,7 @@ final class PaymentIntents implements Deadlines, Endpoints
         $payment->isBySource = $isBySource ?? ($payer?->isSource === true && $payer->id === $card->id);
         $payment->isLegacyDebit = false;
         $card->isUsed = true;
-        $payment->types = $payment->isBySource && $card->source?->isBankAccount() === true ? $payment->types->withLegacyDebit() : $payment->types->including($card->type());
+        $payment->types = $payment->isBySource && $card->source?->isBankAccount() === true ? $payment->types->withLegacyDebit() : $payment->types->adding($card->type()); // Whatever its settings name. Checked in Stripe test mode on 2027-01-01.
         $payment->paymentMethod = $card->id;
         $payment->mandate = $card->type() === PaymentTypes::ACSS ? $card->mandate : null;
         $payment->status = 'requires_confirmation';
@@ -1956,6 +1966,9 @@ final class PaymentIntents implements Deadlines, Endpoints
     /** What a payment method needs before anything changes. Checked in Stripe test mode on 2026-12-29, and what saving one needs on 2026-12-30. */
     private function ensureReady(PaymentIntent $payment, PaymentTypes $types, Parameters $params): void
     {
+        if ($params->string('use_stripe_sdk') === 'false' && ! $params->has('return_url') && ($payment->automaticPaymentMethods['allow_redirects'] ?? 'never') === 'never' && ! $params->isOffSession()) {
+            throw StripeError::neitherPageNorSdk($this->typeIn($payment, $params) ?? PaymentTypes::CARD);
+        }
         $type = $this->typeIn($payment, $params);
         $usage = $this->futureUsage($params, $payment->setupFutureUsage);
         $types->ensureSaves($usage);

@@ -452,7 +452,7 @@ final readonly class PlanReader
             $price = $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'recurring', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $account);
             $id = $price->id;
         } else {
-            $id = $given->string($named) ?? throw StripeError::refusedValue('Every item of a subscription needs a price.');
+            $id = $given->string($named) ?? throw StripeError::refusedValue('You must pass either a price or price_data.');
             $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $param);
         }
         $chosen = $currency === null ? $price : $price->in($currency) ?? $price;

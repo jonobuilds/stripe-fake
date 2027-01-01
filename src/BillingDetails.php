@@ -54,6 +54,11 @@ final readonly class BillingDetails
         return ($this->contact['email'] ?? '') === '' ? null : $this->contact['email'];
     }
 
+    public function name(): ?string
+    {
+        return ($this->contact['name'] ?? '') === '' ? null : $this->contact['name'];
+    }
+
     public function taxId(): ?string
     {
         return $this->contact['tax_id'] ?? null;

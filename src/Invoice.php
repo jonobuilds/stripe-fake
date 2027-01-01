@@ -1029,7 +1029,7 @@ final class Invoice
                 'hosted_invoice_url' => $isDraft ? null : "https://invoice.stripe.com/i/{$this->id}",
                 'invoice_pdf' => $isDraft ? null : "https://pay.stripe.com/invoice/{$this->id}/pdf",
             ]),
-            'last_finalization_error' => $this->finalizationError,
+            'last_finalization_error' => $this->finalizationError === null ? null : StripeError::explained($this->finalizationError),
             'latest_revision' => $this->latestRevision,
             'lines' => [
                 'object' => 'list',

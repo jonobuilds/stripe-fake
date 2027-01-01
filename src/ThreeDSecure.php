@@ -54,6 +54,20 @@ final class ThreeDSecure
     }
 
     /**
+     * What a charge says although nobody asked the customer, for the few cards with which Stripe finds out by itself. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @return array<string, string|null>|null
+     */
+    public static function unasked(string $testCard): ?array
+    {
+        return match (TestCards::securedAs($testCard)) {
+            'frictionless' => ['authentication_flow' => 'frictionless'] + self::details(isPassed: true),
+            'attempted' => self::attempted(),
+            default => null,
+        };
+    }
+
+    /**
      * What a charge says about an authentication that another provider made.
      *
      * @link https://docs.stripe.com/payments/payment-intents/three-d-secure-import

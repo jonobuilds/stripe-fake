@@ -249,7 +249,7 @@ final readonly class PaymentTypes
         if (($wanted[self::CARD]['request_overcapture'] ?? null) === 'if_available' && ! ChargeLimits::allowsOvercapture()) { // How much more depends on the card, its country and what your business sells.
             throw $params->unsupported('payment_method_options[card][request_overcapture]=if_available before the test names your limit with allowsOvercapture()');
         }
-        if ($given->has(self::ACSS) && ! $given->isEmpty(self::ACSS)) {
+        if ($given->has(self::ACSS) && ! $given->isEmpty(self::ACSS) && ($kind === 'payment' || $this->types === [] || in_array(self::ACSS, $this->types, true))) { // A setup without this type says nothing about them. Checked in Stripe test mode on 2027-01-01.
             $wanted[self::ACSS] = array_filter($this->canadianMandate($given->nested(self::ACSS, null)), fn (mixed $value): bool => $value !== null) + $wanted[self::ACSS];
         }
         if ($given->has(self::CASH) && ! $given->isEmpty(self::CASH)) {
@@ -565,13 +565,47 @@ final readonly class PaymentTypes
 
             return [...$wanted, 'mandate_options' => $url + ['default_for' => $products, 'interval_description' => null, 'payment_schedule' => null, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
         }
-        $schedule = $mandate->oneOf('payment_schedule', ['combined', 'interval', 'sporadic']) ?? throw StripeError::refusedValue('A mandate for acss_debit needs a payment_schedule.');
+        $schedule = $mandate->oneOf('payment_schedule', ['combined', 'interval', 'sporadic']) ?? throw self::lacksMandate($mandate, 'payment_schedule');
         $interval = $mandate->string('interval_description');
         if ($interval === null && $schedule !== 'sporadic') {
-            throw StripeError::refusedValue("A mandate with the payment_schedule {$schedule} needs an interval_description.");
+            throw StripeError::refusedValue('You must provide an interval description for a mandate with a payment schedule of type `interval` or `combined`.', $mandate->name('interval_description'));
         }
+        $of = $mandate->oneOf('transaction_type', ['business', 'personal']) ?? throw self::lacksMandate($mandate, 'transaction_type');
 
-        return [...$wanted, 'mandate_options' => $url + ['interval_description' => $interval, 'payment_schedule' => $schedule, 'transaction_type' => $mandate->oneOf('transaction_type', ['business', 'personal'])]];
+        return [...$wanted, 'mandate_options' => $url + ['interval_description' => $interval, 'payment_schedule' => $schedule, 'transaction_type' => $of]];
+    }
+
+    /** Checked in Stripe test mode on 2027-01-01. */
+    private static function lacksMandate(Parameters $mandate, string $name): StripeError
+    {
+        return StripeError::refusedValue("You must provide `{$name}` when using `payment_method_options` to signify you want to create an acss_debit mandate.", $mandate->name($name));
+    }
+
+    /**
+     * What the mandate of a payment by PayTo can say. One that is paid once has only a purpose. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/payments/payto#mandate-options
+     */
+    public function ensurePayTo(int $amount, ?string $usage): void
+    {
+        $mandate = $this->wanted['payto']['mandate_options'] ?? null;
+        $mandate = is_array($mandate) ? array_filter($mandate, fn (mixed $value): bool => $value !== null) : [];
+        $name = 'payment_method_options[payto][mandate_options]';
+        if ($this->usage('payto', $usage) === null) {
+            foreach (array_diff(array_keys($mandate), ['purpose']) as $option) {
+                throw StripeError::rule("The `{$name}[{$option}]` is invalid for one time PayTo PaymentIntents. Unset the param to fix the error.", code: 'payment_intent_invalid_parameter');
+            }
+
+            return;
+        }
+        $isFixed = ($mandate['amount_type'] ?? null) === 'fixed';
+        $most = $mandate['amount'] ?? null;
+        if ($isFixed && $most === null) {
+            throw StripeError::missingParameter("{$name}[amount]");
+        }
+        if ($most !== null && ($isFixed ? $most !== $amount : $most < $amount)) {
+            throw StripeError::rule("The `{$name}[amount]` has invalid value. It must be equal to the PaymentIntent's amount when `{$name}[amount_type]` is `fixed` and greater than or equal to the PaymentIntent's amount when `{$name}[amount_type]` is `maximum`.", code: 'payment_intent_invalid_parameter');
+        }
     }
 
     /**

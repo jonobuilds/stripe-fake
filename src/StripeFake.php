@@ -245,9 +245,9 @@ final class StripeFake
         $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates, $details, $library, $billAhead);
         $inside = new Inside;
         $taxAssociations = new TaxAssociations($library, $inside, $tax);
-        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing, $taxAssociations): void {
+        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $refunds, $billing, $taxAssociations): void {
             $taxAssociations->follow($payment);
-            $disputes->follow($payment);
+            $disputes->follow($payment, fn () => $refunds->giveAll($payment));
             $billing->attachedPaymentChanged($payment);
         };
         $events->afterRefund = $taxAssociations->followRefund(...);

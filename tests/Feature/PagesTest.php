@@ -310,7 +310,7 @@ it('takes a tax ID and pays with a saved card on the Checkout page', function ()
     $customer = stripeApi($server, 'POST', '/v1/customers', ['email' => 'ada@example.com']);
     $card = stripeApi($server, 'POST', '/v1/payment_methods/pm_card_mastercard/attach', ['customer' => $customer->id]);
     stripeApi($server, 'POST', "/v1/payment_methods/{$card->id}", ['allow_redisplay' => 'always']);
-    $session = sessionPage($server, ['customer' => $customer->id, 'customer_email' => null, 'tax_id_collection' => ['enabled' => 'true'], 'customer_update' => ['name' => 'auto'],
+    $session = sessionPage($server, ['customer' => $customer->id, 'customer_email' => null, 'tax_id_collection' => ['enabled' => 'true'], 'customer_update' => ['address' => 'auto', 'name' => 'auto'],
         'saved_payment_method_options' => ['payment_method_save' => 'enabled', 'payment_method_remove' => 'enabled']]);
     $form = ['do' => 'pay', 'way' => $card->id, 'business_name' => 'Tea Ltd'];
 

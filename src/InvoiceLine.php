@@ -56,7 +56,7 @@ final class InvoiceLine
 
         return $subscription->isTrialPeriod() && ! $item->isMetered() // Usage says itself whether it was free.
             ? [self::ofNothing($subscription, $item, $product, $period, isTrial: true)]
-            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, ($item->trial === null ? '' : 'Trial offer for ').self::describe($part, $product)), $item->price->parts($item->quantity));
+            : array_map(fn (PricePart $part): self => new self($item, $subscription, $product, $period, $part, $item->trial === null ? self::describe($part, $product, $item->price) : "Trial offer for {$part->quantity} × {$product}"), $item->price->parts($item->quantity));
     }
 
     /**
@@ -68,7 +68,7 @@ final class InvoiceLine
     public static function ahead(Subscription $subscription, SubscriptionItem $item, string $product, array $period): array
     {
         return array_map(
-            fn (PricePart $part): self => new self($item, $subscription, $product, ['start' => $period['start'], 'end' => $period['end']], new PricePart($part->quantity, $part->unit, Periods::share($part->amount, $period['end'] - $period['start'], $period['length']), $part->name), self::describe($part, $product)),
+            fn (PricePart $part): self => new self($item, $subscription, $product, ['start' => $period['start'], 'end' => $period['end']], new PricePart($part->quantity, $part->unit, Periods::share($part->amount, $period['end'] - $period['start'], $period['length']), $part->tier), self::describe($part, $product, $item->price)),
             $item->price->parts($item->quantity),
         );
     }
@@ -85,13 +85,20 @@ final class InvoiceLine
         $isTrial = $isTrial || $subscription->isTrialPeriod();
         $part = new PricePart($item->quantity, $isTrial ? '0' : $item->price->unit(), 0);
 
-        return new self($item, $subscription, $product, $period, $part, ($isTrial ? 'Trial of ' : '').self::describe($part, $product));
+        $description = match (true) {
+            ! $isTrial => self::describe($item->price->parts($item->quantity)[0], $product, $item->price),
+            ! $subscription->isClassic() => "Free trial for {$item->quantity} × {$product}",
+            $item->isMetered() => "{$item->quantity} × {$product} (Free trial)",
+            default => "Trial period for {$product}",
+        };
+
+        return new self($item, $subscription, $product, $period, $part, $description);
     }
 
-    /** In the fake's own words. */
-    private static function describe(PricePart $part, string $product): string
+    /** Such as "1 × Gold (at $20.00 / month)". Checked in Stripe test mode on 2027-01-01. */
+    private static function describe(PricePart $part, string $product, Price $price): string
     {
-        return ($part->unit === null ? '' : "{$part->quantity} × ").$product.($part->name === '' ? '' : " ({$part->name})");
+        return ($part->unit === null ? '' : "{$part->quantity} × ")."{$product} ({$price->written($part)})";
     }
 
     /** @param  string|null  $id  Of the line that this one takes the place of. */

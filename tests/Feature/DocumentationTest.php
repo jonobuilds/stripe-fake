@@ -76,7 +76,7 @@ it('lists every test card with its own numbers', function () {
     $names = [...array_keys($cards->getConstant('CARDS')), ...array_keys(require dirname(__DIR__, 2).'/src/test-cards.php')];
 
     foreach ($names as $name) {
-        expect($supported)->toContain("| `{$name}`");
+        expect($supported)->toContain(str_starts_with($name, 'number ') ? '`'.substr($name, strlen('number ')).'`' : "| `{$name}`");
     }
 
     preg_match_all('/^\|.*?`(pm_card_\w+)`.*$/m', $supported, $rows, PREG_SET_ORDER);
@@ -90,7 +90,7 @@ it('lists every test card with its own numbers', function () {
     }
 
     preg_match_all('/`(\d{14,19}|tok_\w+)`/', explode('## Other test details', $unsupported)[0], $missing);
-    foreach (array_diff($missing[1], ['tok_chargeCustomerFail']) as $card) {
+    foreach ($missing[1] as $card) {
         expect(TestCards::fromNumber($card) ?? TestCards::fromToken($card))->toBeNull($card);
     }
 });

@@ -20,6 +20,14 @@ final readonly class BasketReader
 
     public function __construct(private Library $library, private Catalogue $catalogue) {}
 
+    /** Null when there is no such price. */
+    public function isRecurring(string $price, ?string $account): ?bool
+    {
+        $known = $this->catalogue->price($price, $account);
+
+        return $known === null ? null : $known->recurring !== null;
+    }
+
     /**
      * @param  array<array-key, mixed>  $given  What Input has read.
      * @param  bool  $isTrial  Whether plans cost nothing yet.

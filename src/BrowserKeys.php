@@ -30,9 +30,24 @@ final readonly class BrowserKeys implements Endpoints
     /** The parts of Stripe's pages that a session can switch on. */
     private const COMPONENTS = ['active_entitlements', 'buy_button', 'customer_portal', 'customer_sheet', 'mobile_payment_element', 'payment_element', 'pricing_table'];
 
-    private const PAYMENT_ELEMENT = [
-        'payment_method_allow_redisplay_filters' => ['always'], 'payment_method_redisplay' => 'disabled', 'payment_method_redisplay_limit' => null,
-        'payment_method_remove' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_save_usage' => null,
+    /** What these parts do when a request does not say. Checked in Stripe test mode on 2027-01-01. */
+    private const FEATURES = [
+        'customer_sheet' => ['payment_method_allow_redisplay_filters' => ['always'], 'payment_method_remove' => 'disabled'],
+        'mobile_payment_element' => [
+            'payment_method_allow_redisplay_filters' => ['always'], 'payment_method_redisplay' => 'disabled', 'payment_method_remove' => 'disabled', 'payment_method_save' => 'disabled',
+            'payment_method_save_allow_redisplay_override' => null,
+        ],
+        'payment_element' => [
+            'payment_method_allow_redisplay_filters' => ['always'], 'payment_method_redisplay' => 'disabled', 'payment_method_redisplay_limit' => null,
+            'payment_method_remove' => 'disabled', 'payment_method_save' => 'disabled', 'payment_method_save_usage' => null,
+        ],
+    ];
+
+    /** The features that only mean something for saved payment methods that are shown again. */
+    private const OF_REDISPLAY = [
+        'customer_sheet' => [],
+        'mobile_payment_element' => ['payment_method_allow_redisplay_filters'],
+        'payment_element' => ['payment_method_allow_redisplay_filters', 'payment_method_redisplay_limit', 'payment_method_remove'],
     ];
 
     public function __construct(private Library $library, private Vault $vault) {}
@@ -57,11 +72,10 @@ final readonly class BrowserKeys implements Endpoints
         $components = [];
         foreach (self::COMPONENTS as $name) {
             $component = is_array($wanted[$name] ?? null) ? $wanted[$name] : ['enabled' => false];
-            if ($name === 'payment_element') { // Whether it is switched on or not. Checked in Stripe test mode on 2026-12-31.
-                $features = array_replace(self::PAYMENT_ELEMENT, is_array($component['features'] ?? null) ? $component['features'] : []);
-                $component['features'] = $features['payment_method_redisplay'] === 'enabled' ? array_replace($features, ['payment_method_redisplay_limit' => $features['payment_method_redisplay_limit'] ?? 3]) : $features;
-            }
-            $components[$name] = $component;
+            $components[$name] = isset(self::FEATURES[$name]) ? self::withFeatures($name, $component) : $component;
+        }
+        if (! in_array(true, array_column($components, 'enabled'), true)) { // Stripe says so, but takes two. Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::rule('Exactly one component must be enabled.', 'components');
         }
 
         $session = [
@@ -73,6 +87,39 @@ final readonly class BrowserKeys implements Endpoints
         $this->library->add(new Record('customer_session', Id::make('cuss'), $request->account(), $session)); // For the Payment Element.
 
         return new Response(200, Specification::complete('customer_session', ['object' => 'customer_session', 'created' => Clock::now()] + $session, $version));
+    }
+
+    /**
+     * A part that is switched off has no features. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/api/customer_sessions/create#create_customer_session-components
+     *
+     * @param  'customer_sheet'|'mobile_payment_element'|'payment_element'  $name
+     * @param  array<array-key, mixed>  $component
+     * @return array<array-key, mixed>
+     */
+    private static function withFeatures(string $name, array $component): array
+    {
+        $given = is_array($component['features'] ?? null) ? $component['features'] : [];
+        if (is_int($given['payment_method_redisplay_limit'] ?? null)) {
+            StripeError::ensureWithin($given['payment_method_redisplay_limit'], [1, 10], "components[{$name}][features][payment_method_redisplay_limit]");
+        }
+        if (isset($given['payment_method_save_usage']) && ($given['payment_method_save'] ?? null) !== 'enabled') {
+            throw StripeError::rule("When components[{$name}][feature][payment_method_save] is disabled, do not provide components[{$name}][feature][payment_method_save_usage] because it has no purpose.");
+        }
+        $shows = ($given['payment_method_redisplay'] ?? null) === 'enabled';
+        foreach ($shows ? [] : array_intersect(self::OF_REDISPLAY[$name], array_keys($given)) as $feature) {
+            throw StripeError::rule("You cannot set `{$feature}` when payment_method_redisplay is disabled.", 'components');
+        }
+        if (($component['enabled'] ?? null) !== true) {
+            return ['enabled' => false, 'features' => null];
+        }
+        $features = array_replace(self::FEATURES[$name], $given);
+        if ($name === 'payment_element' && $shows) {
+            $features['payment_method_redisplay_limit'] ??= 3;
+        }
+
+        return ['enabled' => true, 'features' => $features];
     }
 
     private function createKey(RecordedRequest $request, ApiVersion $version): Response

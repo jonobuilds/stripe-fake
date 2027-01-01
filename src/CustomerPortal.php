@@ -50,6 +50,8 @@ final readonly class CustomerPortal implements Endpoints
                     throw StripeError::billingRule('The default settings of the customer portal stay active.');
                 }
 
+                $this->ensureMethods(self::payers($given), $before->account);
+
                 return ['updated' => Clock::now()] + self::changed($before->values, $given);
             },
             filters: ['active' => 'active', 'is_default' => 'is_default'],
@@ -74,6 +76,14 @@ final readonly class CustomerPortal implements Endpoints
      */
     private function configuration(array $given, RecordedRequest $request): array
     {
+        if (Tree::get($given, 'features.customer_update.enabled') === true && ! array_key_exists('allowed_updates', Tree::map($given, 'features.customer_update'))) { // Only for a new one.
+            throw StripeError::missingParameter('features[customer_update][allowed_updates]');
+        }
+        if (Tree::get($given, 'features.subscription_cancel.cancellation_reason.enabled') === true && ! array_key_exists('options', Tree::map($given, 'features.subscription_cancel.cancellation_reason'))) {
+            throw StripeError::missingParameter('features[subscription_cancel][cancellation_reason][options]');
+        }
+        $this->ensureMethods(self::payers($given), $request->account());
+
         return self::changed([
             'active' => true,
             'business_profile' => [],
@@ -104,6 +114,7 @@ final readonly class CustomerPortal implements Endpoints
         if (is_array($reason)) {
             $features['subscription_cancel']['cancellation_reason'] = $reason + self::FEATURES['subscription_cancel']['cancellation_reason'];
         }
+        self::ensureCancellation(Tree::map($features, 'subscription_cancel'));
         if (Tree::get($features, 'subscription_update.enabled') === true && Tree::get($features, 'payment_method_update.enabled') !== true) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::billingRule('Cannot enable subscription updates while payment method update is disabled.');
         }
@@ -122,6 +133,41 @@ final readonly class CustomerPortal implements Endpoints
         }
 
         return $new;
+    }
+
+    /**
+     * Stripe also looks at a feature that is switched off. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array<array-key, mixed>  $feature
+     */
+    private static function ensureCancellation(array $feature): void
+    {
+        $prorates = $feature['proration_behavior'] ?? 'none';
+        if ($prorates === 'always_invoice') {
+            throw StripeError::billingRule('You cannot set `proration_behavior` to `always_invoice` on `subscription_cancel`.', 'features[subscription_cancel][proration_behavior]');
+        }
+        if ($prorates === 'create_prorations' && ($feature['mode'] ?? null) === 'at_period_end') {
+            throw StripeError::billingRule('Cannot enable prorations when canceling subscriptions at the end of their billing intervals.');
+        }
+        if (count(Tree::map($feature, 'cancellation_reason.options')) + count(Tree::map($feature, 'cancellation_reason.feedback_options')) < 2) {
+            throw StripeError::billingRule('You must specify at least 2 cancellation reasons across `subscription_cancel[cancellation_reason][options]` and `subscription_cancel[cancellation_reason][feedback_options]`.');
+        }
+    }
+
+    /** @param  array<string, mixed>  $given */
+    private static function payers(array $given): ?string
+    {
+        $id = Tree::get($given, 'features.payment_method_update.payment_method_configuration');
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+
+    /** Checked in Stripe test mode on 2027-01-01. */
+    private function ensureMethods(?string $id, ?string $account): void
+    {
+        if ($id !== null && $this->library->record('payment_method_configuration', $id, $account) === null) {
+            throw StripeError::billingRule("No payment method configuration was found for `{$id}`. Provide an existing payment method configuration.", 'features[payment_method_update][payment_method_configuration]');
+        }
     }
 
     /**
@@ -206,6 +252,7 @@ final readonly class CustomerPortal implements Endpoints
 
         $configuration = is_string($configuration) ? $configuration : $this->usual($request);
         $this->flows->ensure($given, $configuration, $request);
+        $this->ensureRecovery(Tree::get($given, 'after_expiration.type'), $customer, $configuration);
 
         return [
             ...array_diff_key($given, ['flow_data' => 1]),
@@ -213,6 +260,24 @@ final readonly class CustomerPortal implements Endpoints
             'flow' => self::flow($given['flow_data'] ?? null),
             'url' => 'https://billing.stripe.com/p/session/test_'.bin2hex(random_bytes(24)),
         ];
+    }
+
+    /**
+     * Whether an expired session can lead back to the login page. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/api/customer_portal/sessions/create
+     */
+    private function ensureRecovery(mixed $type, Customer $customer, string $configuration): void
+    {
+        if ($type !== 'customer_login') {
+            return;
+        }
+        if (($customer->email ?? '') === '') {
+            throw StripeError::billingRule('The customer must have an email address to use session recovery.');
+        }
+        if (Tree::get($this->library->record('billing_portal.configuration', $configuration, $customer->account)->values ?? [], 'login_page.enabled') !== true) {
+            throw StripeError::billingRule('Enable customer login on the selected customer portal configuration to use session recovery.');
+        }
     }
 
     /** The settings from the Dashboard, which a session uses when it names none. */

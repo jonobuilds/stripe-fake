@@ -74,7 +74,19 @@ Card numbers in your own requests are refused, because Stripe refuses them from 
 | JCB | `pm_card_jcb` | `3566002020360505` | 0000 |
 | UnionPay | `pm_card_unionpay` | `6200000000000005` | 0005 |
 
-The last column is what `last4` says when you use the name. For JCB it differs from the number, as it does at Stripe.
+Stripe has no name for these, so a customer has to [type the number](#name-token-or-number). These take part since 0.18.0:
+
+| Card | Number |
+| --- | --- |
+| Discover, debit | `6011981111111113` |
+| BCcard and DinaCard | `6555900000604105` |
+| Diners Club with 14 digits | `36227206271667` |
+| UnionPay, debit | `6200000000000047` |
+| UnionPay with 19 digits | `6205500000000000004` |
+| JCB from Japan | `3530111333300000` |
+| Visa from Saudi Arabia | `4000006820000007` |
+
+The last column of the first table is what `last4` says when you use the name. For JCB it differs from the number, as it does at Stripe.
 
 For a Visa or Mastercard from another country, see [Cards by country](#cards-by-country).
 
@@ -100,6 +112,14 @@ These cards are also declined when you save them, so they can't be attached to a
 | Card | Name | Number |
 | --- | --- | --- |
 | Can be saved, but every payment is declined | `pm_card_chargeCustomerFail` | `4000000000000341` |
+
+These three are declined when the customer pays. Stripe lists them as tokens, such as `tok_visa_chargeCustomerFailLostCard`, and they take part since 0.18.0:
+
+| Reason | Name | Can it be saved? |
+| --- | --- | --- |
+| Not enough money, with a debit card | `pm_card_visa_debit_chargeDeclinedInsufficientFunds` | No |
+| Lost card | `pm_card_visa_chargeCustomerFailLostCard` | Yes |
+| Stolen card | `pm_card_visa_chargeCustomerFailStolenCard` | Yes |
 
 ## Cards that ask the customer
 
@@ -133,6 +153,16 @@ The customer is not there when your code sends `off_session`. If the card still 
 | Pays, but 3D Secure has a problem when your code wants it | `pm_card_threeDSecureOptionalProcessingError` | `4000000000003097` |
 | Pays, and does not know 3D Secure | `pm_card_amex_threeDSecureNotSupported` | |
 
+These have a number only, and take part since 0.18.0:
+
+| What it does | Number |
+| --- | --- |
+| Pays without a question, and the bank still vouches for the customer (frictionless) | `4000000032200000` |
+| Asks, then pays, with an American card | `4000008400000027` |
+| Asks with an app of the bank, a code, one choice or several choices in a mobile app, then pays | `4000582600000094`, `4000582600000045`, `4000582600000102`, `4000582600000110` |
+
+On a web page, and in the fake, the last four all ask in the same way.
+
 ## Cards with a dispute
 
 The payment succeeds, and then something happens to it. [Disputes and fraud](/guide/disputes) shows how to answer and decide a dispute.
@@ -148,6 +178,19 @@ The payment succeeds, and then something happens to it. [Disputes and fraud](/gu
 | Disputed for breaking Visa's rules | `pm_card_createComplianceDispute` | `4000008400000779` |
 | Disputed for breaking Mastercard's rules | `pm_card_createMastercardComplianceDispute` | `5105008400000002` |
 | Disputed as fraud, for Smart Disputes | `pm_card_createAutoRepresentmentEligibleDispute` | `4000000001000043` |
+
+These have a number only, and take part since 0.18.0:
+
+| What happens | Number |
+| --- | --- |
+| Disputed as fraud, some seconds later | `4061219946393810` |
+| Disputed as fraud, with Discover | `6026507838377928` |
+| Disputed because nothing arrived, some seconds later | `4054561192161907` |
+| Refunded in full, and then disputed as fraud | `4000000001000050` |
+| Refunded in full, and then the bank asks | `4000000001000068` |
+| Nothing, until you refund a part. Then the rest is disputed as fraud | `4000008400000795` |
+
+The fake doesn't wait these seconds: the dispute is there when the payment has succeeded.
 
 Stripe can prevent the disputes of the next three when your account has signed up for that. In the fake they become a normal dispute, as in an account that has not:
 
@@ -287,10 +330,8 @@ A card that the fake doesn't know never pays by accident. An unknown name gets S
 
 Stripe lists a few cards that the fake doesn't have yet:
 
-- By number: Discover debit, Diners Club with 14 digits, BCcard and DinaCard, UnionPay debit and with 19 digits, Carnet from Mexico, JCB from Japan (`3530111333300000`), and Visa from Saudi Arabia.
-- By number: 3D Secure without a question (`4000000032200000`), the American card that always asks (`4000008400000027`), and disputes that begin some time after the payment or after a refund. Use [`disputePayment()`](/guide/disputes) for a dispute at any time.
-- By number: the cards that show each kind of question in a mobile app, and those that ask a captcha.
-- By token: `tok_visa_debit_chargeDeclinedInsufficientFunds`, `tok_visa_chargeCustomerFail`, `tok_visa_chargeCustomerFailLostCard` and `tok_visa_chargeCustomerFailStolenCard`. For the second one, use `tok_chargeCustomerFail`.
+- `5062210000000009`, a Carnet card from Mexico, which only some accounts can take.
+- `4000000000001208` and `4000000000003725`, which ask the customer to solve a captcha.
 
 ## Other test details
 

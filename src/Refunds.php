@@ -159,6 +159,12 @@ final class Refunds implements Deadlines, Endpoints
         }
     }
 
+    /** Stripe gives all of a payment back by itself, which only some test cards do. */
+    public function giveAll(PaymentIntent $payment): void
+    {
+        $this->give(new Refund($payment, $this->taken($payment) - $this->total($payment), null, []), false, false);
+    }
+
     private function give(Refund $refund, bool $isReversing, bool $isRefundingFee): void
     {
         $payment = $refund->payment;

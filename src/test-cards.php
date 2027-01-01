@@ -11,6 +11,11 @@ declare(strict_types=1);
 // asks: the customer has to authenticate, and the code with which the payment is declined afterwards, or null
 // networks: which networks it has besides that of its brand
 // is3ds: whether it knows 3D Secure
+// secure: what 3D Secure says without asking the customer: frictionless or attempted
+// declines: the code with which every use is declined
+// charge: the code with which a payment is declined, although the card can be saved
+//
+// A name that begins with "number" belongs to a card that Stripe has no name for. It can only be typed.
 return [
     // https://docs.stripe.com/testing#international-cards
     'pm_card_bypassPendingInternational' => ['4000003720000278', 'visa', 'credit', 'IE'],
@@ -119,5 +124,30 @@ return [
     'pm_card_mastercard_debit_eftposAuCoBranded' => ['5555050360000080', 'mastercard', 'debit', 'AU'],
     'pm_card_debit_visaFsaProductCode' => ['4000051230000072', 'visa', 'credit', 'US'],
     'pm_card_debit_visaHsaProductCode' => [null, 'visa', 'credit', 'US', ['last4' => '2839']],
+    // https://docs.stripe.com/testing#cards, by number only. Typed on Stripe's own Checkout page on 2027-01-01.
+    'number 36227206271667' => ['36227206271667', 'diners', 'credit', 'US', ['is3ds' => false]],
+    'number 3530111333300000' => ['3530111333300000', 'jcb', 'credit', 'JP', ['is3ds' => false]],
+    'number 4000006820000007' => ['4000006820000007', 'visa', 'credit', 'SA'],
+    'number 6011981111111113' => ['6011981111111113', 'discover', 'debit', 'US'],
+    'number 6200000000000047' => ['6200000000000047', 'unionpay', 'debit', 'CN', ['secure' => 'attempted']],
+    'number 6205500000000000004' => ['6205500000000000004', 'unionpay', 'debit', 'US'],
+    'number 6555900000604105' => ['6555900000604105', 'discover', 'credit', 'US'],
+    'number 4000008400000795' => ['4000008400000795', 'visa', 'credit', 'US'],
+    'number 4000000001000050' => ['4000000001000050', 'visa', 'credit', 'US'],
+    'number 4000000001000068' => ['4000000001000068', 'visa', 'credit', 'US'],
+    'number 4054561192161907' => ['4054561192161907', 'visa', 'credit', 'US'],
+    'number 4061219946393810' => ['4061219946393810', 'visa', 'credit', 'US'],
+    'number 6026507838377928' => ['6026507838377928', 'discover', 'credit', 'US'],
+    'number 4000000032200000' => ['4000000032200000', 'visa', 'credit', 'IE', ['secure' => 'frictionless']],
+    'number 4000008400000027' => ['4000008400000027', 'visa', 'credit', 'US', ['asks' => null]],
+    'number 4000582600000045' => ['4000582600000045', 'visa', 'credit', 'GB', ['asks' => null]], // These four look different in a mobile app.
+    'number 4000582600000094' => ['4000582600000094', 'visa', 'credit', 'GB', ['asks' => null]],
+    'number 4000582600000102' => ['4000582600000102', 'visa', 'credit', 'GB', ['asks' => null]],
+    'number 4000582600000110' => ['4000582600000110', 'visa', 'credit', 'GB', ['asks' => null]],
+
+    // Names that only Stripe's list of tokens has. Checked on 2027-01-01.
+    'pm_card_visa_debit_chargeDeclinedInsufficientFunds' => [null, 'visa', 'debit', 'US', ['last4' => '0072', 'declines' => 'insufficient_funds']],
+    'pm_card_visa_chargeCustomerFailLostCard' => [null, 'visa', 'credit', 'US', ['last4' => '7049', 'charge' => 'lost_card']],
+    'pm_card_visa_chargeCustomerFailStolenCard' => [null, 'visa', 'credit', 'US', ['last4' => '7031', 'charge' => 'stolen_card']],
     'pm_card_mastercard_debit_mastercardFsaProductCode' => ['5200828282828897', 'mastercard', 'credit', 'US'],
 ];

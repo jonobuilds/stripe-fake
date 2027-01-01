@@ -313,6 +313,9 @@ final readonly class Parameters
     public function map(string $name, ?array $modelled = null): array
     {
         $value = $this->values[$name] ?? [];
+        if ($value === '' && $name === 'metadata') { // Something new has none to remove. Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::emptyParameter($this->name($name));
+        }
         if (! is_array($value)) {
             throw $this->unsupported("a plain value for {$this->name($name)}");
         }

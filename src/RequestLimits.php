@@ -30,7 +30,7 @@ final class RequestLimits
     ];
 
     /** The parameters with a page to which the customer goes. */
-    private const PAGES = ['success_url', 'cancel_url', 'return_url', 'refresh_url'];
+    private const PAGES = ['custom_mandate_url', 'default_return_url', 'privacy_policy_url', 'terms_of_service_url', 'success_url', 'cancel_url', 'return_url', 'refresh_url'];
 
     /** These say more about their return_url. */
     private const OWN_CHECK = '#^/v1/(identity|financial_connections)/#';
@@ -63,6 +63,7 @@ final class RequestLimits
                 if ((in_array($key, self::PAGES, true) && preg_match(self::OWN_CHECK, $request->path) !== 1) || ($key === 'url' && str_ends_with($parent, '[redirect]'))) {
                     self::ensurePage($value, $name);
                 }
+                ValueRules::ensure($name, $value, $values, $request->path);
                 foreach (self::EMAILS[$name] ?? [] as $path) {
                     if (preg_match($path, $request->path) === 1 && ! self::isEmail($value)) {
                         throw StripeError::invalidEmail($value, $name);
