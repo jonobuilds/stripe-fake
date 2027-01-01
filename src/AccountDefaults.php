@@ -36,6 +36,7 @@ final class AccountDefaults
             'payments' => ['statement_descriptor' => null],
             'payouts' => ['debit_negative_balances' => $type !== 'custom', 'schedule' => self::schedule($country), 'statement_descriptor' => null],
             'sepa_debit_payments' => ['creditor_id' => array_key_first($creditors) ?? 'DE16ZZZ00001941136'],
+            'treasury' => ['tos_acceptance' => ['date' => null]], // Checked in Stripe test mode on 2027-01-01.
         ];
     }
 
@@ -54,9 +55,13 @@ final class AccountDefaults
     }
 
     /** The one of Stripe's test numbers for a phone that is written without its country. */
-    public static function phone(mixed $number): mixed
+    public static function phone(mixed $number, string $param, string $country): mixed
     {
-        return $number === '0000000000' ? '+10000000000' : $number;
+        return match (true) {
+            in_array($number, ['0000000000', '000 000 0000', '+10000000000'], true) => '+10000000000', // https://docs.stripe.com/connect/testing
+            is_string($number) => PhoneNumbers::read($number, $param, $country),
+            default => $number,
+        };
     }
 
     /** @return array<string, mixed> Where somebody lives, before they said it. */

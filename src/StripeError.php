@@ -264,7 +264,7 @@ final class StripeError extends Exception
     /** @link https://docs.stripe.com/error-codes#parameter-unknown */
     public static function unknownParameter(string $name): self
     {
-        return self::invalidRequest(400, 'parameter_unknown', "Received unknown parameter: {$name}.", $name);
+        return self::invalidRequest(400, 'parameter_unknown', "Received unknown parameter: {$name}", $name);
     }
 
     /** Stripe test mode sends no code for these, checked on 2026-12-28 and 2027-01-01. */
@@ -321,7 +321,7 @@ final class StripeError extends Exception
     /** Checked in Stripe test mode on 2026-12-30. */
     public static function noSuchCapability(string $name): self
     {
-        return self::invalidRequest(404, null, "There is no capability '{$name}'.", 'capability')->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest(404, null, "Unknown capability: {$name}.", 'capability')->stored(ErrorStorage::Undocumented);
     }
 
     /** Checked in Stripe test mode on 2026-12-30. */

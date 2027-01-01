@@ -23,6 +23,8 @@ final class Specification
      * specification does not say so. Checked in Stripe test mode on 2026-12-28.
      */
     private const HIDDEN = [
+        'account' => ['groups'],
+        'account.company' => ['address_kana', 'address_kanji'], // As those of a person, only in Japan. Checked in Stripe test mode on 2027-01-01.
         'apps.secret' => ['payload'],
         'billing_portal.configuration.features.subscription_update' => ['products'],
         'card' => ['account', 'allow_redisplay', 'available_payout_methods', 'customer', 'default_for_currency', 'status'], // Stripe leaves these out of a token. Checked in Stripe test mode on 2026-12-29.
@@ -32,10 +34,12 @@ final class Specification
         'coupon' => ['applies_to', 'currency_options'],
         'customer' => ['cash_balance', 'tax'],
         'customer.shipping' => ['carrier', 'tracking_number'], // Only a payment has them. Checked in Stripe test mode on 2026-12-29.
+
         'identity.verification_report.document' => ['dob', 'expiration_date', 'number'],
         'identity.verification_report.id_number' => ['dob', 'id_number'],
         'identity.verification_session' => ['provided_details', 'verified_outputs'],
         'identity.verification_session.verified_outputs' => ['dob', 'id_number'],
+        'person' => ['address_kana', 'address_kanji'],
         'invoice.customer_shipping' => ['carrier', 'tracking_number'],
         'invoice.shipping_details' => ['carrier', 'tracking_number'],
         'invoice' => ['amount_paid_off_stripe', 'confirmation_secret', 'payments'],

@@ -1,0 +1,77 @@
+<?php
+
+/**
+ * The countries whose accounts can ask for a capability, of those where a business can take card payments. A capability that is not here can be asked
+ * for everywhere. Checked in Stripe test mode on 2027-01-01, from a platform in the United States, with an account in each country. Such a platform
+ * cannot make accounts in Brazil and India, which are in all of them.
+ *
+ * @return array<string, string>
+ */
+
+declare(strict_types=1);
+
+return [
+    'acss_debit_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'affirm_payments' => 'BR CA IN US',
+    'afterpay_clearpay_payments' => 'AU BR CA GB IN NZ US',
+    'alma_payments' => 'BE BR ES FR IN IT LU NL',
+    'amazon_pay_payments' => 'AT BE BR CH CY DE DK ES FR GB HU IE IN IT LU NL PT SE US',
+    'au_becs_debit_payments' => 'AU BR IN',
+    'bacs_debit_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'bancontact_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'bank_transfer_payments' => 'AT BE BG BR CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IN IT JP LI LT LU LV MT MX NL NO PL PT RO SE SI SK US',
+    'billie_payments' => 'AT BR CH DE DK ES FI FR GB IN NL NO SE',
+    'bizum_payments' => 'AT AU BE BR CA CH CZ DE DK ES FI FR GB GR HU IE IN IT JP LT LU NL NO PL PT RO SE SG SI SK US',
+    'blik_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'blik_recurring_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'boleto_payments' => 'BR IN',
+    'card_issuing' => 'BR IN US',
+    'card_payments' => 'AE AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX MY NL NO NZ PL PT RO SE SG SI SK TH US',
+    'cartes_bancaires_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'cashapp_payments' => 'BR IN US',
+    'crypto_payments' => 'BR IN US',
+    'eps_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'fpx_payments' => 'BR IN MY',
+    'gb_bank_transfer_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'grabpay_payments' => 'BR IN MY SG',
+    'ideal_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'india_international_payments' => 'BR IN',
+    'jcb_payments' => 'BR IN JP',
+    'jp_bank_transfer_payments' => 'BR IN JP',
+    'kakao_pay_payments' => 'AT BE BR CY DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LT LU LV MT NL PT SE SI SK US',
+    'klarna_payments' => 'AT AU BE BR CA CH CY CZ DE DK EE ES FI FR GB GR HR IE IN IT LT LU LV MT NL NO NZ PL PT RO SE SI SK US',
+    'kr_card_payments' => 'AT BE BR CY DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LT LU LV MT NL PT SE SG SI SK US',
+    'link_payments' => 'AE AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX MY NL NO NZ PL PT RO SE SG SI SK US',
+    'mb_way_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'mobilepay_payments' => 'AT BE BG BR CY CZ DE DK EE ES FI FR GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SI SK',
+    'multibanco_payments' => 'AT BE BG BR CH CY CZ DE DK EE ES FI FR GB GI GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SI SK US',
+    'mx_bank_transfer_payments' => 'BR IN MX',
+    'naver_pay_payments' => 'AT BE BR CY DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LT LU LV MT NL PT SE SG SI SK US',
+    'nz_bank_account_becs_debit_payments' => 'BR IN NZ',
+    'oxxo_payments' => 'BR CA IN MX SG US',
+    'p24_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'pay_by_bank_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'payco_payments' => 'AT BE BR CY DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LT LU LV MT NL PT SE SG SI SK US',
+    'paynow_payments' => 'BR IN SG',
+    'payto_payments' => 'AU BR IN',
+    'pix_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'promptpay_payments' => 'BR IN TH',
+    'revolut_pay_payments' => 'AT BE BG BR CY CZ DE DK EE ES FI FR GB GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SI SK',
+    'samsung_pay_payments' => 'AT BE BR CY DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LT LU LV MT NL PT SE SG SI SK US',
+    'satispay_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'scalapay_payments' => 'AT AU BE BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'sepa_bank_transfer_payments' => 'AT BE BG BR CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SI SK US',
+    'sepa_debit_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT MX NL NO NZ PL PT RO SE SG SI SK US',
+    'sequra_payments' => 'BR ES IN',
+    'sunbit_payments' => 'BR IN US',
+    'tax_reporting_us_1099_k' => 'BR IN US',
+    'tax_reporting_us_1099_misc' => 'BR IN US',
+    'treasury' => 'BR IN US',
+    'twint_payments' => 'AT BE BG BR CH CY CZ DE DK EE ES FI FR GB GI GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SI SK',
+    'upi_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'us_bank_account_ach_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'us_bank_transfer_payments' => 'AT BE BG BR CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IN IT LI LT LU LV MT NL NO PL PT RO SE SI SK US',
+    'vipps_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'wero_payments' => 'AT AU BE BG BR CA CH CY CZ DE DK EE ES FI FR GB GI GR HK HR HU IE IN IT JP LI LT LU LV MT NL NO PL PT RO SE SG SI SK US',
+    'zip_payments' => 'AU BR IN US',
+];

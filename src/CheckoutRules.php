@@ -24,6 +24,8 @@ final readonly class CheckoutRules
 
     private const MOST = 999_999;
 
+    private const LOCALES = 'auto ar bg cs da de el en en-GB es es-419 et fi fil fr fr-CA he hr hu id it ja ko lt lv ms mt nb nl pl pt pt-BR ro ru sk sl sv th tr vi zh zh-HK zh-TW';
+
     /** What a payment link with a recurring price does not take. Checked in Stripe test mode on 2027-01-01. */
     private const PAID_ONCE = ['affirm', 'afterpay_clearpay', 'alipay', 'bizum', 'eps', 'mb_way', 'multibanco', 'oxxo', 'p24', 'pay_by_bank', 'scalapay', 'sunbit', 'wechat_pay', 'wero', 'zip'];
 
@@ -44,9 +46,16 @@ final readonly class CheckoutRules
         foreach (Tree::map($given, 'payment_method_options') as $type => $options) {
             self::ensureDebit((string) $type, is_array($options) ? $options : [], $mode);
         }
+        if (($given['locale'] ?? null) === 'hi-IN') { // The specification has it, but Stripe does not. Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::notOneOf('locale', explode(' ', self::LOCALES));
+        }
         $allowed = array_filter(Tree::map($given, 'allowed_payment_method_types'), is_string(...));
         if ($currency !== null && $mode !== 'setup' && $allowed !== [] && array_filter($allowed, fn (string $type): bool => PaymentTypes::isTaken($type, $currency)) === []) {
             throw StripeError::refusedValue("`payment_method_types` must include at least one payment method supported by the default currency `{$currency}`.");
+        }
+        $wanted = is_string($given['currency'] ?? null) ? strtolower($given['currency']) : null;
+        if ($mode === 'setup' && $wanted !== null && $allowed !== [] && array_filter($allowed, fn (string $type): bool => PaymentTypes::isTaken($type, $wanted)) === []) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::allTypesSwitchedOff('allowed_payment_method_types');
         }
     }
 

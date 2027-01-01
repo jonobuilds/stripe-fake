@@ -113,7 +113,7 @@ final readonly class TerminalRules
         }
     }
 
-    private static function ensureScript(mixed $value, string $param, string $script): void
+    public static function ensureScript(mixed $value, string $param, string $script): void
     {
         if (is_string($value) && $value !== '' && preg_match(self::SCRIPTS[$script], $value) !== 1) {
             throw StripeError::refusedValue('Invalid string: must provide a '.ucfirst($script).' variation.', $param);

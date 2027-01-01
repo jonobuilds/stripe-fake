@@ -29,7 +29,7 @@ final class OtherValueRules
         '#^/v1/test_helpers/treasury/received_(credits|debits)$#' => ['/^amount$/' => [1, 9_999_999_999]],
         '#^/v1/issuing/cardholders#' => ['/^individual\[dob\]\[day\]$/' => [1, 31], '/^individual\[dob\]\[month\]$/' => [1, 12]],
         '#^/v1/issuing/disputes#' => ['/^amount$/' => [1, 99_999_999]],
-        '#^/v1/test_helpers/issuing/transactions/create_#' => ['/^amount$/' => [1, 99_999_999]],
+        '#^/v1/test_helpers/issuing/transactions/create_force_capture$#' => ['/^amount$/' => [1, 99_999_999]],
         '#^/v1/test_helpers/issuing/#' => [
             '/^(capture|final|increment|refund|reverse)_amount$/' => [1, PHP_INT_MAX],
             '/^purchase_details\[(lodging\]\[nights|receipt\]\[\d+\]\[(total|unit_cost))\]$/' => [1, PHP_INT_MAX],
@@ -37,6 +37,8 @@ final class OtherValueRules
         ],
         '#^/v1/issuing/cards#' => ['/^lifecycle_controls\[cancel_after\]\[payment_count\]$/' => [1, 100]],
     ];
+
+    private const ACCOUNTS = '#^/v1/accounts(/[^/]+(/persons(/[^/]+)?)?)?$#';
 
     private const EMAILS = '#^/v1/treasury/.+ destination_payment_method_data\[billing_details\]\[email\]$#';
 
@@ -53,6 +55,9 @@ final class OtherValueRules
     /** An empty text, where Stripe says something else about it than that it is empty. */
     public static function ensureNotEmpty(string $name, string $path): void
     {
+        if (preg_match(self::ACCOUNTS, $path) === 1) {
+            AccountValueRules::ensureNotEmpty($name, $path);
+        }
         if (preg_match('#^/v1/issuing/(cards|cardholders)(/[^/]+)?$#', $path, $place) !== 1) {
             return;
         }
@@ -79,6 +84,9 @@ final class OtherValueRules
 
     public static function ensure(string $name, string $value, string $path): void
     {
+        if (preg_match(self::ACCOUNTS, $path) === 1) {
+            AccountValueRules::ensure($name, $value);
+        }
         if (preg_match('#^/v1/(test_helpers/)?(terminal|issuing|treasury)/#', $path) !== 1) {
             return;
         }

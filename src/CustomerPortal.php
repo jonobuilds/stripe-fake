@@ -250,6 +250,9 @@ final readonly class CustomerPortal implements Endpoints
             throw StripeError::noSuch(400, 'configuration', $configuration, 'configuration');
         }
 
+        if (is_string($behalf = $given['on_behalf_of'] ?? null) && $this->library->onAnyAccount('account', $behalf) === null) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::noSuch(400, 'destination', $behalf, 'on_behalf_of');
+        }
         $configuration = is_string($configuration) ? $configuration : $this->usual($request);
         $this->flows->ensure($given, $configuration, $request);
         $this->ensureRecovery(Tree::get($given, 'after_expiration.type'), $customer, $configuration);

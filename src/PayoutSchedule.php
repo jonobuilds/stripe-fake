@@ -42,6 +42,31 @@ final class PayoutSchedule
     }
 
     /**
+     * What a connected account takes together. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    public static function ensure(array $given, string $country): void
+    {
+        $param = 'settings[payouts][schedule]';
+        $interval = $given['interval'] ?? null;
+        foreach (self::DAYS as $name => [$days, $anchor]) {
+            foreach ([$anchor, $days] as $when) {
+                if (isset($given[$when]) && $interval !== $name) {
+                    throw StripeError::refusedValue("Can only provide {$when} if interval is {$name}", $name === 'monthly' ? "{$param}[{$anchor}]" : "{$param}[{$when}]");
+                }
+            }
+            if ($interval === $name && ! isset($given[$anchor]) && ! isset($given[$days])) {
+                throw StripeError::refusedValue("Must provide {$anchor} or {$days} if interval is {$name}", "{$param}[interval]");
+            }
+        }
+        $least = AccountDefaults::delay($country);
+        if (is_numeric($given['delay_days'] ?? null) && (int) $given['delay_days'] < $least) {
+            throw StripeError::refusedValue("You cannot lower this merchant's delay below {$least}", "{$param}[delay_days]");
+        }
+    }
+
+    /**
      * What the balance settings show of it.
      *
      * @param  array<array-key, mixed>  $schedule

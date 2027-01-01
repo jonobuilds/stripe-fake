@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use Stripe\Exception\InvalidRequestException;
+use Stripe\Invoice;
 use Stripe\Quote;
 
 beforeEach(function () {
@@ -183,4 +185,25 @@ it('puts the account that a quote names on its invoices', function () {
     stripe()->quotes->finalizeQuote($made->id);
 
     expect(stripe()->subscriptions->retrieve(stripe()->quotes->accept($made->id)->subscription, ['expand' => ['latest_invoice']])->latest_invoice->issuer->account)->toBe($account);
+});
+
+it('previews a new subscription whose bills count from another day', function () {
+    onlySince('2026-09-30');
+    $now = time();
+    $preview = fn (array $anchor, array $more = []): Invoice => stripe()->invoices->createPreview(['customer' => customer(), 'subscription_details' => ['items' => [['price' => monthly(3000, 'usd')]], 'billing_cycle_anchor' => $anchor] + $more]);
+    $later = $preview(['type' => 'timestamp', 'timestamp' => $now + 10 * 24 * 60 * 60]);
+    $whole = $preview(['type' => 'timestamp', 'timestamp' => $now + 10 * 24 * 60 * 60], ['proration_behavior' => 'none']);
+
+    expect($later->total)->toBeGreaterThan(900)->toBeLessThan(1100)
+        ->and($later->lines->data[0]->period->end)->toBe($now + 10 * 24 * 60 * 60)
+        ->and($whole->total)->toBe(3000)
+        ->and($whole->lines->data[0]->period->start)->toBe($now + 10 * 24 * 60 * 60)
+        ->and($preview(['type' => 'now'])->total)->toBe(3000)
+        ->and(fn () => $preview(['type' => 'timestamp']))->toThrow(InvalidRequestException::class, 'Must provide `timestamp` if you provide `type=timestamp`')
+        ->and(fn () => $preview(['type' => 'timestamp', 'timestamp' => $now + 90 * 24 * 60 * 60]))->toThrow(InvalidRequestException::class, 'billing_cycle_anchor cannot be later than next natural billing date');
+});
+
+it('opens the customer portal only on behalf of an account that exists', function () {
+    expect(fn () => stripe()->billingPortal->sessions->create(['customer' => customer(), 'on_behalf_of' => 'acct_nope']))
+        ->toThrow(InvalidRequestException::class, "No such destination: 'acct_nope'");
 });

@@ -131,6 +131,8 @@ final class Input
 
             $isCleared = $isUpdate || ($request->path === '/v1/subscription_schedules' && str_ends_with($name, '[default_payment_method]')); // The card of a schedule too. Checked in Stripe test mode on 2027-01-01.
 
+            $isCleared = $isCleared || (preg_match('#^/v1/accounts/[^/]+/persons$#', $request->path) === 1 && AccountValueRules::canBeEmpty($name));
+
             return $isCleared || ($name === 'limit' && $request->method === 'GET') || str_contains(explode(':', $type)[0], '?') ? null : throw match ($type[0]) { // Checked in Stripe test mode on 2027-01-01.
                 'i' => StripeError::notAnInteger($name, ''),
                 'd' => StripeError::notANumber($name, ''),

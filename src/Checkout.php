@@ -160,6 +160,10 @@ final class Checkout implements Deadlines, Endpoints
         }
         if (! isset($own['payment_link'])) { // A link was checked when it was made.
             $this->rules($request->account())->ensureSession($given, is_string($mode) ? $mode : '', $mode === 'setup' ? null : $basket->currency(), $known);
+            $most = Tree::get($given, 'payment_method_options.payto.mandate_options.amount');
+            if ($mode === 'subscription' && is_numeric($most) && (int) $most < $cart->basket->total()) { // Checked in Stripe test mode on 2027-01-01.
+                throw StripeError::rule('The `payment_method_options[payto][mandate_options][amount]` must be greater than or equal to the total amount of the line items in subscription mode.', code: 'amount_too_large');
+            }
             if ($mode === 'payment') {
                 $cart->methods->types->ensurePayTo($cart->basket->total(), is_string($usage = $cart->data('payment_intent_data')['setup_future_usage'] ?? null) ? $usage : null);
             }
