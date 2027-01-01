@@ -85,9 +85,18 @@ final readonly class InvoiceDetails
     public function changeSettings(Subscription $subscription, Parameters $params): void
     {
         $given = $params->nested('invoice_settings', ['account_tax_ids', 'custom_fields', 'description', 'footer', 'issuer']);
-        $settings = $subscription->invoiceSettings;
+        $subscription->invoiceSettings = $this->settings($given, $subscription->invoiceSettings, $subscription->account);
+        $subscription->issuer = $given->has('issuer') ? $this->issuer($given) : $subscription->issuer;
+    }
+
+    /**
+     * @param  array{account_tax_ids: list<string>|null, custom_fields: list<array{name: string, value: string}>|null, description: string|null, footer: string|null}  $settings
+     * @return array{account_tax_ids: list<string>|null, custom_fields: list<array{name: string, value: string}>|null, description: string|null, footer: string|null}
+     */
+    public function settings(Parameters $given, array $settings, ?string $account): array
+    {
         if ($given->has('account_tax_ids')) {
-            $settings['account_tax_ids'] = $given->isEmpty('account_tax_ids') ? null : $this->taxIds($given, $subscription->account);
+            $settings['account_tax_ids'] = $given->isEmpty('account_tax_ids') ? null : $this->taxIds($given, $account);
         }
         if ($given->has('custom_fields')) {
             $settings['custom_fields'] = self::customFields($given);
@@ -97,8 +106,8 @@ final readonly class InvoiceDetails
                 $settings[$name] = $given->isEmpty($name) ? null : self::text($given, $name, self::LONGEST_FOOTER);
             }
         }
-        $subscription->invoiceSettings = $settings;
-        $subscription->issuer = $given->has('issuer') ? $this->issuer($given) : $subscription->issuer;
+
+        return $settings;
     }
 
     /**

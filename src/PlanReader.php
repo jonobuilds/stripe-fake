@@ -57,7 +57,7 @@ final readonly class PlanReader
     private static function ensureNew(Parameters $given, BillingMode $mode): void
     {
         if ($given->has('clear_usage') && $mode !== BillingMode::Classic) {
-            throw StripeError::billingRule('With the flexible billing mode, clear_usage is not supported.');
+            throw StripeError::billingRule('With `billing_mode.type=flexible` set on a subscription, the following parameters are not supported: clear_usage.');
         }
         if ($given->notEmpty('id') !== null) {
             throw StripeError::billingRule('An item of a subscription can only change together with that subscription.');
@@ -193,7 +193,7 @@ final readonly class PlanReader
     public function clearUsage(Subscription $subscription, ?string $id): void
     {
         if (! $subscription->isClassic()) {
-            throw StripeError::billingRule('With the flexible billing mode, clear_usage is not supported.');
+            throw StripeError::billingRule('With `billing_mode.type=flexible` set on a subscription, the following parameters are not supported: clear_usage.');
         }
         foreach ($subscription->items as $item) {
             if ($item->id === $id && $item->isMetered()) {
@@ -452,7 +452,7 @@ final readonly class PlanReader
             $price = $this->catalogue->priceFromData($given->nested('price_data', ['currency', 'product', 'recurring', 'tax_behavior', 'unit_amount', 'unit_amount_decimal']), $account);
             $id = $price->id;
         } else {
-            $id = $given->string($named) ?? throw StripeError::refusedValue('You must pass either a price or price_data.');
+            $id = $given->string($named) ?? throw StripeError::refusedValue(str_contains($param, 'add_invoice_items') ? 'You must pass either a price or price_data.' : 'You must pass one of plan, price, or price_data.');
             $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, $param);
         }
         $chosen = $currency === null ? $price : $price->in($currency) ?? $price;

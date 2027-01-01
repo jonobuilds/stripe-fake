@@ -30,6 +30,9 @@ final readonly class Lists implements Endpoints
     /** Filters that name another object, which has to exist. The status of the error. Checked in Stripe test mode on 2026-12-28. */
     private const NAMES = ['charge' => 400, 'customer' => 400, 'payment_intent' => 404, 'setup_intent' => 400];
 
+    /** Where such an object need not exist, and the list is empty then. Checked in Stripe test mode on 2027-01-01. */
+    private const UNCHECKED = ['charge' => ['payment_intent'], 'checkout.session' => ['payment_intent'], 'dispute' => ['charge']];
+
     public function __construct(private Library $library) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -70,7 +73,10 @@ final readonly class Lists implements Endpoints
             if (! isset($filters[$name]) && ! in_array($name, [...Page::PARAMETERS, 'created'], true)) {
                 throw Exceptions\UnsupportedRequest::detail($request->method, $request->path, "the {$name} parameter");
             }
-            if (isset(self::NAMES[$name]) && is_string($value) && $this->library->find($name, $value, $request->account()) === null && ! ($kind === 'charge' && $name === 'payment_intent')) {
+            if ($name === 'payment_link' && is_string($value) && $this->library->record($name, $value, $request->account()) === null) {
+                throw StripeError::noSuch(400, 'payment link', $value, $name);
+            }
+            if (isset(self::NAMES[$name]) && is_string($value) && $this->library->find($name, $value, $request->account()) === null && ! in_array($name, self::UNCHECKED[$kind] ?? [], true)) {
                 throw StripeError::noSuch(self::NAMES[$name], $name, $value, $name);
             }
         }

@@ -224,7 +224,7 @@ final readonly class SubscriptionTerms
             throw StripeError::refusedValue('What waits is billed at least once a year.', $count);
         }
         if ($days >= Subscription::shortestOf($items)->price->days()) {
-            throw StripeError::billingRule('pending_invoice_item_interval has to be shorter than the interval of the subscription.', $param);
+            throw StripeError::billingRule('When set, the `pending_invoice_item_interval` must be more frequent than the natural subscription interval.', $param);
         }
     }
 

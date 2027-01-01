@@ -174,7 +174,7 @@ final readonly class PaymentTypes
     }
 
     /** @return list<string>|null The currencies that a type takes, or null for any. */
-    private static function currencies(string $type): ?array
+    public static function currencies(string $type): ?array
     {
         return match (true) {
             self::isDebit($type) => self::DEBITS[$type],

@@ -24,6 +24,9 @@ final readonly class CheckoutRules
 
     private const MOST = 999_999;
 
+    /** What a payment link with a recurring price does not take. Checked in Stripe test mode on 2027-01-01. */
+    private const PAID_ONCE = ['affirm', 'afterpay_clearpay', 'alipay', 'bizum', 'eps', 'mb_way', 'multibanco', 'oxxo', 'p24', 'pay_by_bank', 'scalapay', 'sunbit', 'wechat_pay', 'wero', 'zip'];
+
     /** @param  Closure(string): (bool|null)  $isRecurring  Whether a price recurs, or null when there is none with this ID. */
     public function __construct(private Library $library, private Accounts $accounts, private ?string $account, private Closure $isRecurring) {}
 
@@ -48,7 +51,7 @@ final readonly class CheckoutRules
     }
 
     /** @param  array<string, mixed>  $given */
-    public function ensureLink(array $given, bool $isPlan): void
+    public function ensureLink(array $given, bool $isPlan, string $currency): void
     {
         $recurs = 'can only be used if the payment link contains recurring prices.';
         if (! $isPlan && ($given['submit_type'] ?? null) === 'subscribe') {
@@ -57,8 +60,22 @@ final readonly class CheckoutRules
         if (! $isPlan && isset($given['payment_method_collection'])) {
             throw StripeError::refusedValue("`payment_method_collection` {$recurs}");
         }
-        if ($isPlan && isset($given['customer_creation'])) {
-            throw StripeError::refusedValue('`customer_creation` can only be used if the payment link does not contain any recurring prices.');
+        if ($isPlan) {
+            self::ensureFitsPlan($given);
+        }
+        foreach (array_filter(Tree::map($given, 'payment_method_types'), is_string(...)) as $type) {
+            $currencies = PaymentTypes::isTaken($type, $currency) ? null : PaymentTypes::currencies($type);
+            if ($currencies !== null) {
+                throw StripeError::refusedValue("Invalid currency options `{$currency}`. The payment method `{$type}` only supports the following currencies: ".implode(', ', array_map(fn (string $one): string => "`{$one}`", $currencies)).'.');
+            }
+            if ($isPlan && in_array($type, self::PAID_ONCE, true)) {
+                throw StripeError::refusedValue("The payment method `{$type}` cannot be used with a payment link when using a recurring price.");
+            }
+        }
+        if (Tree::get($given, 'subscription_data.invoice_settings.issuer.type') === 'account') {
+            $param = 'subscription_data[invoice_settings][issuer][account]';
+            $issuer = Tree::get($given, 'subscription_data.invoice_settings.issuer.account');
+            $this->accounts->ensureExists(is_string($issuer) ? $issuer : throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', $param), 'account', $param);
         }
         if (Tree::get($given, 'after_completion.type') === 'redirect' && ! Tree::has($given, 'after_completion.redirect')) {
             throw StripeError::missingParameter('after_completion[redirect]');
@@ -70,6 +87,24 @@ final readonly class CheckoutRules
             }
         }
         $this->ensureShared($given, $isPlan);
+    }
+
+    /**
+     * What a link with a recurring price cannot have.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private static function ensureFitsPlan(array $given): void
+    {
+        $once = 'can only be used if the payment link does not contain any recurring prices.';
+        foreach (['customer_creation', 'payment_intent_data', 'invoice_creation'] as $name) {
+            if (isset($given[$name]) && $given[$name] !== []) {
+                throw StripeError::refusedValue("`{$name}` {$once}");
+            }
+        }
+        if (in_array($submit = $given['submit_type'] ?? null, ['book', 'donate', 'pay'], true)) {
+            throw StripeError::refusedValue("`submit_type: '{$submit}'` {$once}");
+        }
     }
 
     /**
@@ -217,6 +252,12 @@ final readonly class CheckoutRules
         if (Tree::get($invoice, 'issuer.type') === 'account') {
             $param = 'invoice_creation[invoice_data][issuer][account]';
             $this->accounts->ensureExists(is_string($issuer) ? $issuer : throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', $param), 'account', $param);
+        }
+        foreach (array_filter(Tree::map($invoice, 'account_tax_ids'), is_string(...)) as $place => $id) {
+            $known = $this->library->record('tax_id', $id, $this->account);
+            if ($known === null || $known->text('customer') !== null) {
+                throw StripeError::noSuch(400, 'account_tax_ids', $id, "invoice_creation[invoice_data][account_tax_ids][{$place}]");
+            }
         }
         $template = Tree::get($invoice, 'rendering_options.template');
         if (is_string($template) && $template !== '' && $this->library->record('invoice_rendering_template', $template, $this->account) === null) {

@@ -1113,7 +1113,7 @@ final readonly class Subscriptions implements Endpoints
             throw StripeError::noSuch(400, 'feedback option', $option, $details->name('feedback_option'));
         }
         if ((string) $comment.$feedback.$option !== '' && ! $isEnding && $subscription->canceledAt === null) {
-            throw StripeError::billingRule('Only a subscription that has ended, or is set to end, takes cancellation_details.');
+            throw StripeError::billingRule('`cancellation_details` can only be set on subscriptions that are set to cancel.');
         }
         $subscription->cancellationComment = $comment === '' ? null : $comment ?? $subscription->cancellationComment;
         $subscription->cancellationOption = $option === null || $option === '' ? $subscription->cancellationOption : $option; // An empty one changes nothing. Checked in Stripe test mode on 2026-12-30.

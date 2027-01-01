@@ -31,7 +31,7 @@ final readonly class PhaseShares
         $values = [];
         foreach (self::NAMES as $name) {
             if (array_key_exists($name, $given)) {
-                $values[$name] = $given[$name] === '' || $given[$name] === [] ? null : match ($name) {
+                $values[$name] = $given[$name] === null || $given[$name] === '' || $given[$name] === [] ? null : match ($name) {
                     'application_fee_percent' => SharedRevenue::percent($given[$name], "{$param}[{$name}]"),
                     'billing_thresholds' => self::thresholds($given[$name], "{$param}[{$name}]"),
                     'on_behalf_of' => $this->account($given[$name], 'on_behalf_of', "{$param}[{$name}]"),

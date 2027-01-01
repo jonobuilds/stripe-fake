@@ -252,7 +252,7 @@ final class StripeFake
         };
         $events->afterRefund = $taxAssociations->followRefund(...);
         $basketReader = new BasketReader($library, $catalogue);
-        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates, $offers);
+        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts, $details), $taxRates, $offers);
         $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates, $accounts);
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue, new EarlyInvoices($vault, $catalogue, $billing, $planChanges, $discounts, $events));
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses, new PhaseShares($accounts));

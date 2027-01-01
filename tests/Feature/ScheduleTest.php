@@ -559,3 +559,11 @@ it('gives the items of a phase their discounts, tax rates and metadata', functio
 
     expect($totals)->toBe([[1000, 0, 0, []], [900, 1, 1, ['tier' => 'two']], [1000, 0, 0, ['tier' => 'two']]]); // The metadata stays.
 })->skip(fn () => Version::isBefore('2023-10-16'), 'Items take no discounts there.');
+
+it('takes an empty value for what a new schedule leaves out', function (string $name) {
+    $schedule = stripe()->subscriptionSchedules->create([
+        'customer' => member(), 'start_date' => 'now', 'default_settings' => [$name => ''], 'phases' => [['items' => [['price' => monthly()]]]],
+    ]);
+
+    expect($schedule->default_settings->{$name})->toBeNull();
+})->with(['on_behalf_of', 'transfer_data', 'default_payment_method']); // Checked in Stripe test mode on 2027-01-01.
