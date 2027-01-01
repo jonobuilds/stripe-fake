@@ -189,6 +189,9 @@ final readonly class Previews implements Endpoints
     private static function ensureAlone(Parameters $details, string $prefix): void
     {
         foreach (self::ALONE as $name) {
+            if ($name === 'cancel_now' && $prefix === '' && $details->has('items') && $details->has($name)) { // Even cancel_now=false. Checked in Stripe test mode on 2027-01-01.
+                throw StripeError::refusedValue('You may only specify one of these parameters: cancel_now, items.', $details->name($name));
+            }
             if (! $details->has($prefix.$name) || ($name === 'cancel_now' && ! $details->boolean($prefix.$name))) {
                 continue;
             }
@@ -197,7 +200,7 @@ final readonly class Previews implements Endpoints
                     $names = [$name, $other];
                     sort($names);
 
-                    throw StripeError::refusedValue("A preview takes {$names[0]} or {$names[1]}, not both.", $details->name($prefix.$names[0]));
+                    throw StripeError::refusedValue("You may only specify one of these parameters: {$names[0]}, {$names[1]}.", $details->name($prefix.$names[0]));
                 }
             }
         }

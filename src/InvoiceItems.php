@@ -329,9 +329,18 @@ final readonly class InvoiceItems implements Endpoints
 
             return [$named, $quantity, DecimalQuantity::cost($named, $decimal ?? (string) $quantity), $this->catalogue->nameOf($named), $decimal];
         }
-        $currency = $params->string('currency') ?? throw StripeError::refusedValue('An invoice item needs a currency, or a price that has one.');
+        $currency = $params->string('currency') ?? throw StripeError::refusedValue('You must specify a `currency`, or specify `'.($version->isBefore(ApiVersion::March2025) ? 'price' : 'pricing[price]').'` or `price_data`.');
         if (preg_match('/^[a-z]{3}$/', $currency) !== 1) {
             throw $params->unsupported("the currency '{$currency}' (Stripe documents lowercase three-letter codes)");
+        }
+        $isOfPreview = $params->name('amount') !== 'amount';
+        if ($params->has('amount') && $params->has('unit_amount_decimal')) { // This and the next one were checked in Stripe test mode on 2027-01-01.
+            throw StripeError::refusedValue('You may only specify one of these parameters: amount, unit_amount_decimal.', $params->name('amount'));
+        }
+        if (! $params->has('amount') && ! $params->has('unit_amount') && ! $params->has('unit_amount_decimal')) {
+            throw $isOfPreview
+                ? StripeError::missingParameter($params->name('amount'))
+                : StripeError::refusedValue('You must specify pricing for the invoice item. Provide one of the following: `pricing[price]` (or `price_data` to create a new price), `amount`, or `unit_amount_decimal` (with `quantity`).');
         }
         [$quantity, $decimal] = $this->quantity($params, 1, null);
         $price = $this->hiddenPrice($this->unitAmount($params), $currency, $account, $params->notEmpty('description'), $this->taxBehaviour($params) ?? 'unspecified');

@@ -72,11 +72,7 @@ final readonly class CheckoutRules
                 throw StripeError::refusedValue("The payment method `{$type}` cannot be used with a payment link when using a recurring price.");
             }
         }
-        if (Tree::get($given, 'subscription_data.invoice_settings.issuer.type') === 'account') {
-            $param = 'subscription_data[invoice_settings][issuer][account]';
-            $issuer = Tree::get($given, 'subscription_data.invoice_settings.issuer.account');
-            $this->accounts->ensureExists(is_string($issuer) ? $issuer : throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', $param), 'account', $param);
-        }
+        $this->accounts->ensureIssuer(Tree::map($given, 'subscription_data.invoice_settings.issuer'), 'subscription_data[invoice_settings][issuer]');
         if (Tree::get($given, 'after_completion.type') === 'redirect' && ! Tree::has($given, 'after_completion.redirect')) {
             throw StripeError::missingParameter('after_completion[redirect]');
         }
@@ -248,11 +244,7 @@ final readonly class CheckoutRules
     /** @param  array<array-key, mixed>  $invoice */
     private function ensureInvoice(array $invoice): void
     {
-        $issuer = Tree::get($invoice, 'issuer.account');
-        if (Tree::get($invoice, 'issuer.type') === 'account') {
-            $param = 'invoice_creation[invoice_data][issuer][account]';
-            $this->accounts->ensureExists(is_string($issuer) ? $issuer : throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', $param), 'account', $param);
-        }
+        $this->accounts->ensureIssuer(Tree::map($invoice, 'issuer'), 'invoice_creation[invoice_data][issuer]');
         foreach (array_filter(Tree::map($invoice, 'account_tax_ids'), is_string(...)) as $place => $id) {
             $known = $this->library->record('tax_id', $id, $this->account);
             if ($known === null || $known->text('customer') !== null) {

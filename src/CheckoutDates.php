@@ -64,11 +64,7 @@ final readonly class CheckoutDates
         }
         $this->ensureTrialFits($data, $customer);
         $this->invoiceSettings($data, ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null], $account); // Refuses what an invoice cannot say.
-        $issuer = self::issuer($data);
-        if ($issuer['type'] === 'account') {
-            $param = 'subscription_data[invoice_settings][issuer][account]';
-            $this->accounts->ensureExists($issuer['account'] ?? throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', $param), 'account', $param);
-        }
+        $this->accounts->ensureIssuer(Tree::map($data, 'invoice_settings.issuer'), 'subscription_data[invoice_settings][issuer]');
     }
 
     /**

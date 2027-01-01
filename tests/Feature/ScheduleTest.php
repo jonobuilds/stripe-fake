@@ -10,6 +10,7 @@ use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice;
 use Stripe\Subscription;
 use Stripe\SubscriptionSchedule;
+use Stripe\Util\ApiVersion;
 
 /*
  * Subscription schedules, which take a subscription through phases. Checked with test clocks in Stripe test mode on 2026-12-28.
@@ -567,3 +568,33 @@ it('takes an empty value for what a new schedule leaves out', function (string $
 
     expect($schedule->default_settings->{$name})->toBeNull();
 })->with(['on_behalf_of', 'transfer_data', 'default_payment_method']); // Checked in Stripe test mode on 2027-01-01.
+
+/** A new schedule that differs from the usual one. */
+function scheduledWith(array $extra): SubscriptionSchedule
+{
+    return stripe()->subscriptionSchedules->create(array_replace_recursive(['customer' => member(), 'start_date' => 'now', 'phases' => [['items' => [['price' => monthly()]]]]], $extra));
+}
+
+it('takes prices that are made for a phase', function () {
+    $price = fn (int $amount): array => ['price_data' => ['currency' => 'gbp', 'unit_amount' => $amount, 'product' => stripe()->products->create(['name' => 'Gold'])->id, 'recurring' => ['interval' => 'month']]];
+    $schedule = stripe()->subscriptionSchedules->create(['customer' => member(), 'start_date' => 'now', 'phases' => [
+        ['items' => [$price(500)]] + (ApiVersion::CURRENT < '2025-09-30' ? ['iterations' => 1] : ['duration' => ['interval' => 'month']]),
+        ['items' => [$price(900)]],
+    ]]);
+    $amount = fn (): ?int => stripe()->subscriptions->retrieve($schedule->subscription)->items->data[0]->price->unit_amount;
+    expect($amount())->toBe(500);
+
+    $this->fake->timePasses('32 days');
+    expect($amount())->toBe(900);
+}); // Checked in Stripe test mode on 2027-01-01, for the first phase.
+
+it('refuses settings for invoices that do not fit', function (array $settings, ?string $code, ?string $param) {
+    isset($settings['issuer']) && onlySince('2023-10-16');
+
+    expect(refusal(fn () => scheduledWith(['default_settings' => ['invoice_settings' => $settings]])))->toBe([400, $code, $param === null ? null : "default_settings[invoice_settings]{$param}"])
+        ->and(refusal(fn () => scheduledWith(['phases' => [['invoice_settings' => $settings]]])))->toBe([400, $code, $param === null ? null : "phases[0][invoice_settings]{$param}"]);
+})->with([ // Checked in Stripe test mode on 2027-01-01.
+    'days without an invoice that is sent' => [['days_until_due' => 5], null, null],
+    'no account' => [['issuer' => ['type' => 'account']], null, '[issuer][account]'],
+    'an unknown account' => [['issuer' => ['type' => 'account', 'account' => 'acct_unknown']], 'resource_missing', '[issuer][account]'],
+]);

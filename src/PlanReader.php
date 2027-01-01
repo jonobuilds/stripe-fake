@@ -462,7 +462,7 @@ final readonly class PlanReader
         if ($price->recurring === null) {
             throw StripeError::refusedValue("The price {$id} is for one payment. A subscription takes recurring prices.", $param);
         }
-        if (! $price->isActive && ! $isNew) {
+        if (! $price->isActive && ! $isNew && ! $price->isOfSchedule) {
             throw StripeError::billingRule("The price {$id} is not active, so it cannot be used for a new subscription.", $param);
         }
         if ($this->catalogue->product($price->product, $account)?->isActive === false) {

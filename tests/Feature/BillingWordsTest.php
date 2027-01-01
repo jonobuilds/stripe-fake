@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use JonoBuilds\StripeFake\StripeFake;
+use Stripe\Quote;
 
 beforeEach(function () {
     $this->fake = StripeFake::install();
@@ -83,7 +84,7 @@ it('takes empty cancellation details of a subscription that goes on', function (
 });
 
 it('refuses settings of the customer portal that contradict each other', function (array $features, ?string $code, ?string $param) {
-    expect(refusal(fn () => stripe()->billingPortal->configurations->create(['features' => $features])))->toBe([400, $code, $param]);
+    expect(refusal(fn () => stripe()->billingPortal->configurations->create(['features' => $features, 'business_profile' => ['headline' => 'Plans']])))->toBe([400, $code, $param]);
 })->with([
     'prorations at the end' => [['subscription_cancel' => ['enabled' => true, 'mode' => 'at_period_end', 'proration_behavior' => 'create_prorations']], null, null],
     'an invoice for a cancellation' => [['subscription_cancel' => ['enabled' => true, 'mode' => 'immediately', 'proration_behavior' => 'always_invoice']], null, 'features[subscription_cancel][proration_behavior]'],
@@ -157,4 +158,29 @@ it('delivers within 100 days', function (array $estimate, ?string $code, ?string
 
 it('needs an address to ship to', function () {
     expect(refusal(fn () => stripe()->customers->create(['shipping' => ['name' => 'Sam']])))->toBe([400, 'parameter_missing', 'shipping[address]']);
+});
+
+it('refuses invoices, their items and quotes that lack something or say too much', function () {
+    $customer = member();
+    $words = fn (Closure $call): string => thrownBy($call)->getMessage();
+    $quote = fn (array $extra): Closure => fn () => stripe()->quotes->create($extra + ['customer' => $customer, 'line_items' => [['price' => monthly()]]]);
+
+    expect($words(fn () => stripe()->invoices->create(['customer' => $customer, 'days_until_due' => 5])))->toContain("if invoice collection method is 'send_invoice'")
+        ->and($words(fn () => stripe()->invoices->create(['customer' => $customer, 'collection_method' => 'send_invoice'])))->toContain("you must specify 'due_date' or 'days_until_due'")
+        ->and($words(fn () => stripe()->invoiceItems->create(['customer' => $customer, 'currency' => 'usd'])))->toContain('You must specify pricing for the invoice item')
+        ->and($words(fn () => stripe()->invoiceItems->create(['customer' => $customer])))->toContain('You must specify a `currency`')
+        ->and($words(fn () => stripe()->invoiceItems->create(['customer' => $customer, 'currency' => 'usd', 'amount' => 500, 'unit_amount_decimal' => '5'])))->toContain('only specify one of these parameters: amount, unit_amount_decimal')
+        ->and($words($quote(['subscription_data' => ['effective_date' => 'current_period_end']])))->toContain('when updating a subscription');
+});
+
+it('puts the account that a quote names on its invoices', function () {
+    onlySince('2023-10-16');
+    $account = stripe()->accounts->create(['type' => 'express', 'country' => 'GB', 'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]]])->id;
+    $quote = fn (array $issuer): Quote => stripe()->quotes->create(['customer' => member(), 'line_items' => [['price' => monthly()]], 'invoice_settings' => ['issuer' => $issuer]]);
+    expect(refusal(fn () => $quote(['type' => 'account'])))->toBe([400, null, 'invoice_settings[issuer][account]']);
+
+    $made = $quote(['type' => 'account', 'account' => $account]);
+    stripe()->quotes->finalizeQuote($made->id);
+
+    expect(stripe()->subscriptions->retrieve(stripe()->quotes->accept($made->id)->subscription, ['expand' => ['latest_invoice']])->latest_invoice->issuer->account)->toBe($account);
 });

@@ -90,7 +90,7 @@ final class SubscriptionSchedules implements Endpoints
         $schedule->values['phases'] = $this->phases($phases, $start, $schedule, $request, $version);
         PhaseShares::ensureFit($schedule->values, $schedule->account);
         $schedule->values['pause_schedules'] = PauseSchedules::read($given['pause_schedules'] ?? null, null, $start, null);
-        PauseSchedules::ensureFits($schedule->values, $start, null);
+        PauseSchedules::ensureFits($schedule->values, $start, null, startsPaused: Tree::get($given, 'pause_schedules.0.pause.pause_at.type') === 'now');
         $this->ensureTaxFits($schedule->values, $owner, $start);
         $this->library->add($schedule);
         if ($start > $now) {
@@ -1322,8 +1322,9 @@ final class SubscriptionSchedules implements Endpoints
     {
         if (isset($given['price_data'])) {
             $price = $this->catalogue->priceFromData(Parameters::inside($request, "{$param}[price_data]"), $account);
+            $price->isOfSchedule = true;
         } else {
-            $id = is_string($given['price'] ?? null) ? $given['price'] : throw StripeError::missingParameter("{$param}[price]");
+            $id = is_string($given['price'] ?? null) ? $given['price'] : throw ($isRecurring ? StripeError::refusedValue('All phase `items` must pass one of plan, price, or price_data.') : StripeError::missingParameter("{$param}[price]"));
             $price = $this->catalogue->price($id, $account) ?? throw StripeError::noSuchPrice($id, "{$param}[price]");
         }
         if (($price->recurring !== null) !== $isRecurring) {

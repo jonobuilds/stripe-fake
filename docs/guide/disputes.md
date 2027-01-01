@@ -35,6 +35,8 @@ $id = $client->disputes->all()->data[0]->id;
 $stripe->dispute($id)->isWon();
 ```
 
+Stripe puts what it knows into the evidence of a new dispute, such as the name and email address of the customer and earlier refunds, and so does the fake since 0.18.0. Your application adds the rest.
+
 The evidence `winning_evidence` and `losing_evidence` decides a dispute too, as in Stripe test mode.
 
 ## Direct debits <Badge type="info" text="Since 0.14.0" /> {#direct-debits}

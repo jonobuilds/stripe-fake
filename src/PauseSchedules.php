@@ -191,8 +191,9 @@ final class PauseSchedules
     /**
      * @param  array<string, mixed>  $values  Of the schedule.
      * @param  int  $now  Now, or when the schedule starts.
+     * @param  bool  $startsPaused  A new schedule can ask to pause at once, by name. Checked in Stripe test mode on 2027-01-01.
      */
-    public static function ensureFits(array $values, int $now, ?Subscription $subscription): void
+    public static function ensureFits(array $values, int $now, ?Subscription $subscription, bool $startsPaused = false): void
     {
         $entry = self::of($values);
         if ($entry === null || ($subscription === null ? ($values['billing_mode'] ?? null) !== null && BillingMode::shown($values) === BillingMode::Classic : $subscription->isClassic())) {
@@ -212,7 +213,7 @@ final class PauseSchedules
         if (max($pauseAt, $resumeAt ?? 0) > strtotime(self::LONGEST, $now)) {
             throw StripeError::billingRule('A pause_at or resume_at is at most 20 years ahead.');
         }
-        if ($isAhead && $subscription === null && $pauseAt <= $now) {
+        if ($isAhead && $subscription === null && $pauseAt <= $now && ! $startsPaused) {
             throw StripeError::billingRule('The pause_at has to be after the schedule starts.');
         }
         if ($isAhead && $subscription?->status === 'trialing' && $pauseAt <= $subscription->trialEnd) {

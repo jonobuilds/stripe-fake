@@ -89,9 +89,6 @@ final readonly class Invoices implements Deadlines, Endpoints
         $waiting = $isIncluding || $subscription !== null ? $this->billing->waitingOf($customer, $subscription, $currency) : [];
         $invoice = Invoice::manual($customer, $currency, [], $subscription, $this->billing->nextToRenew($customer));
         $this->change($invoice, $params, $request, isNew: true);
-        if ($invoice->collectionMethod === 'send_invoice' && $invoice->dueDate === null) {
-            throw StripeError::billingRule('An invoice that is sent needs a due_date or days_until_due.');
-        }
 
         // Everything was right, so the items now move to the invoice.
         $final = Invoice::manual($customer, $currency, PlanChanges::newestFirst($waiting), $subscription, $this->billing->nextToRenew($customer));
@@ -607,7 +604,13 @@ final readonly class Invoices implements Deadlines, Endpoints
         };
         $days = $this->reader->count($params, 'days_until_due');
         $date = $this->reader->count($params, 'due_date');
-        $invoice->dueDate = $date ?? ($days === null ? $invoice->dueDate : $invoice->created + $days * self::DAY);
+        if ($isNew && $invoice->collectionMethod !== 'send_invoice' && ($days !== null || $date !== null)) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::billingRule("You can only specify 'due_date' or 'days_until_due' if invoice collection method is 'send_invoice'.");
+        }
+        $invoice->dueDate = $invoice->collectionMethod !== 'send_invoice' ? $invoice->dueDate : $date ?? ($days === null ? $invoice->dueDate : $invoice->created + $days * self::DAY);
+        if ($invoice->collectionMethod === 'send_invoice' && $invoice->dueDate === null && ($isNew || $params->has('collection_method'))) {
+            throw StripeError::billingRule("If invoice collection method is 'send_invoice', you must specify 'due_date' or 'days_until_due'.");
+        }
         if ($params->has('default_payment_method')) {
             $id = $params->isEmpty('default_payment_method') ? null : $params->string('default_payment_method');
             if ($id !== null && $this->vault->card($id)?->customer !== $invoice->customer->id) {

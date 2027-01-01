@@ -31,6 +31,9 @@ final class Price
     /** Only a plan has one. */
     public ?int $trialDays = null;
 
+    /** Made for the phase of a schedule. It is not active, and the subscription still gets it. Checked in Stripe test mode on 2027-01-01. */
+    public bool $isOfSchedule = false;
+
     /** How usage adds up: sum, count, max, or one of the last values. */
     public string $counts = 'sum';
 

@@ -29,6 +29,7 @@ final readonly class PhaseShares
     public function read(array $given, string $param): array
     {
         $values = [];
+        $this->accounts->ensureIssuer(Tree::map($given, 'invoice_settings.issuer'), "{$param}[invoice_settings][issuer]");
         foreach (self::NAMES as $name) {
             if (array_key_exists($name, $given)) {
                 $values[$name] = $given[$name] === null || $given[$name] === '' || $given[$name] === [] ? null : match ($name) {
@@ -65,6 +66,11 @@ final readonly class PhaseShares
         $places = ['default_settings' => $settings];
         foreach (is_array($values['phases'] ?? null) ? $values['phases'] : [] as $number => $phase) {
             $places["phases[{$number}]"] = is_array($phase) ? $phase : [];
+        }
+        foreach ($places as $place) { // Checked in Stripe test mode on 2027-01-01.
+            if (Tree::get($place, 'invoice_settings.days_until_due') !== null && ($place['collection_method'] ?? $settings['collection_method'] ?? null) !== 'send_invoice') {
+                throw StripeError::billingRule("You can only specify 'days_until_due' if invoice collection method is 'send_invoice'.");
+            }
         }
         $hasFee = false;
         foreach ($places as $param => $place) {

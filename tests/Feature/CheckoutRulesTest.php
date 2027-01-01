@@ -52,10 +52,12 @@ function said(Closure $call): ?string
 const FIELD = 'custom_fields[0][key]=a&custom_fields[0][label][type]=custom&custom_fields[0][label][custom]=A&';
 
 // Everything here was checked in Stripe test mode on 2027-01-01.
-it('refuses a Checkout Session whose settings do not fit together', function (string $mode, string $query, string $message) {
+it('refuses a Checkout Session whose settings do not fit together', function (string $mode, string $query, string $message, string $since = '') {
+    onlySince($since);
+
     expect(saidOfSession($mode, $query))->toBe($message);
 })->with([
-    ['payment', 'submit_type=subscribe', 'You can not pass `submit_type: \'subscribe\'` in `payment` mode.'],
+    ['payment', 'submit_type=subscribe', 'You can not pass `submit_type: \'subscribe\'` in `payment` mode.', '2024-06-20'],
     ['subscription', 'submit_type=pay', 'You can not pass `submit_type: \'pay\'` in `subscription` mode.'],
     ['setup', 'submit_type=pay', 'You can not pass `submit_type` in `setup` mode.'],
     ['payment', 'payment_method_collection=always', 'You can only set `payment_method_collection` if there are recurring prices.'],
@@ -70,8 +72,8 @@ it('refuses a Checkout Session whose settings do not fit together', function (st
     ['payment', 'line_items[0][adjustable_quantity][enabled]=false&line_items[0][adjustable_quantity][maximum]=5', 'You cannot specify `adjustable_quantity[maximum]` when `adjustable_quantity[enabled]=false`.'],
     ['payment', FIELD.'custom_fields[0][type]=dropdown', 'You must specify `dropdown` when `type=dropdown`.'],
     ['payment', FIELD.'custom_fields[0][type]=text&custom_fields[0][text][minimum_length]=9&custom_fields[0][text][maximum_length]=2', '`minimum_length` cannot be longer than `maximum_length`.'],
-    ['payment', 'invoice_creation[enabled]=true&invoice_creation[invoice_data][issuer][type]=account', 'Must provide `account` if you provide `type=account`'],
-    ['payment', 'invoice_creation[enabled]=true&invoice_creation[invoice_data][rendering_options][template]=inrtem_x', 'No such invoice rendering template: \'inrtem_x\''],
+    ['payment', 'invoice_creation[enabled]=true&invoice_creation[invoice_data][issuer][type]=account', 'Must provide `account` if you provide `type=account`', '2023-10-16'],
+    ['payment', 'invoice_creation[enabled]=true&invoice_creation[invoice_data][rendering_options][template]=inrtem_x', 'No such invoice rendering template: \'inrtem_x\'', '2025-03-31'],
     ['payment', 'payment_method_options[acss_debit][mandate_options][transaction_type]=personal', 'You must provide `payment_schedule` when using `payment_method_options` to signify you want to create an acss_debit mandate.'],
 ]);
 
@@ -95,10 +97,12 @@ it('refuses what newer API versions have in a Checkout Session, when it does not
     ['subscription', 'subscription_data[invoice_settings][custom_fields][0][name]=x', 'Missing required param: subscription_data[invoice_settings][custom_fields][0][value].'],
 ]);
 
-it('refuses a payment link whose settings do not fit together', function (bool $recurs, string $query, string $message) {
+it('refuses a payment link whose settings do not fit together', function (bool $recurs, string $query, string $message, string $since = '') {
+    onlySince($since);
+
     expect(saidOfLink($recurs, $query))->toBe($message);
 })->with([
-    [false, 'submit_type=subscribe', '`submit_type: \'subscribe\'` can only be used if the payment link contains recurring prices.'],
+    [false, 'submit_type=subscribe', '`submit_type: \'subscribe\'` can only be used if the payment link contains recurring prices.', '2024-06-20'],
     [false, 'payment_method_collection=always', '`payment_method_collection` can only be used if the payment link contains recurring prices.'],
     [false, 'payment_method_types[0]=eps', 'Invalid currency options `usd`. The payment method `eps` only supports the following currencies: `eur`.'],
     [false, 'after_completion[type]=redirect', 'Missing required param: after_completion[redirect].'],
@@ -108,12 +112,13 @@ it('refuses a payment link whose settings do not fit together', function (bool $
     [true, 'submit_type=pay', '`submit_type: \'pay\'` can only be used if the payment link does not contain any recurring prices.'],
     [true, 'customer_creation=always', '`customer_creation` can only be used if the payment link does not contain any recurring prices.'],
     [true, 'invoice_creation[enabled]=true', '`invoice_creation` can only be used if the payment link does not contain any recurring prices.'],
-    [true, 'payment_intent_data[description]=x', '`payment_intent_data` can only be used if the payment link does not contain any recurring prices.'],
+    [true, 'payment_intent_data[description]=x', '`payment_intent_data` can only be used if the payment link does not contain any recurring prices.', '2023-10-16'],
     [true, 'payment_method_types[0]=wechat_pay', 'The payment method `wechat_pay` cannot be used with a payment link when using a recurring price.'],
-    [true, 'subscription_data[invoice_settings][issuer][type]=account', 'Must provide `account` if you provide `type=account`'],
+    [true, 'subscription_data[invoice_settings][issuer][type]=account', 'Must provide `account` if you provide `type=account`', '2023-10-16'],
 ]);
 
 it('checks a payment link again when it changes', function () {
+    onlySince('2024-06-20');
     $link = stripe()->paymentLinks->create(sold(recurs: true));
 
     expect(said(fn () => stripe()->paymentLinks->update($link->id, ['submit_type' => 'pay'])))->toContain('does not contain any recurring prices')
@@ -141,4 +146,12 @@ it('lists nothing for some objects that do not exist, and refuses others', funct
     expect(stripe()->disputes->all(['charge' => 'ch_unknown'])->data)->toBe([])
         ->and(stripe()->checkout->sessions->all(['payment_intent' => 'pi_unknown'])->data)->toBe([])
         ->and(said(fn () => stripe()->refunds->all(['charge' => 'ch_unknown'])))->toBe("No such charge: 'ch_unknown'");
+});
+
+it('keeps what a payment link says about invoices', function () {
+    onlySince('2026-12-16');
+    $link = stripe()->paymentLinks->create(['subscription_data' => ['invoice_settings' => ['footer' => 'See you soon']]] + sold(recurs: true));
+    $this->fake->openPaymentLink($link->id)->completes();
+
+    expect(stripe()->subscriptions->all()->data[0]->invoice_settings->footer)->toBe('See you soon');
 });

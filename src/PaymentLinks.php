@@ -95,7 +95,7 @@ final readonly class PaymentLinks implements Endpoints
             'locale' => 'auto',
             ...array_filter(array_intersect_key($link->values, array_flip(self::SHARED)), fn (mixed $value): bool => $value !== null && $value !== [] && $value !== false),
             ...(($link->map('tax_id_collection')['enabled'] ?? false) === true ? ['tax_id_collection' => ['enabled' => true]] : []),
-            ...$this->withTerms($link, 'subscription_data', array_intersect_key($link->map('subscription_data'), ['description' => 1, 'invoice_settings' => 1, 'metadata' => 1] + (isset($link->map('subscription_data')['trial_period_days']) ? ['trial_period_days' => 1, 'trial_settings' => 1] : []))),
+            ...$this->withTerms($link, 'subscription_data', self::invoicesOf($link) + array_intersect_key($link->map('subscription_data'), ['description' => 1, 'metadata' => 1] + (isset($link->map('subscription_data')['trial_period_days']) ? ['trial_period_days' => 1, 'trial_settings' => 1] : []))),
             ...($link->is('_isPlan') ? ['payment_method_collection' => $link->text('payment_method_collection')] : ['customer_creation' => $link->text('customer_creation')]),
             ...$this->withTerms($link, 'payment_intent_data', $link->map('payment_intent_data')),
             ...(($invoicing['enabled'] ?? false) === true ? ['invoice_creation' => $invoicing] : []),
@@ -134,6 +134,21 @@ final readonly class PaymentLinks implements Endpoints
         }
 
         return $sent;
+    }
+
+    /**
+     * What a link says about the invoices of its subscriptions, where that is not what they say anyway.
+     *
+     * @return array<string, array<array-key, mixed>>
+     */
+    private static function invoicesOf(Record $link): array
+    {
+        $settings = Tree::map($link->map('subscription_data'), 'invoice_settings');
+        if (Tree::get($settings, 'issuer.type') !== 'account') {
+            unset($settings['issuer']);
+        }
+
+        return $settings === [] ? [] : ['invoice_settings' => $settings];
     }
 
     /**

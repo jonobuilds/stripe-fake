@@ -139,6 +139,19 @@ final class Accounts implements Deadlines, Endpoints
     }
 
     /**
+     * Whose name is on an invoice: an account that exists, when a request says that it is one.
+     *
+     * @param  array<array-key, mixed>  $issuer
+     */
+    public function ensureIssuer(array $issuer, string $param): void
+    {
+        if (($issuer['type'] ?? null) === 'account') {
+            $account = $issuer['account'] ?? null;
+            $this->ensureExists(is_string($account) ? $account : throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', "{$param}[account]"), 'account', "{$param}[account]");
+        }
+    }
+
+    /**
      * The three capabilities come from the error of Stripe. A standard account is asked for none of them here, so a ready one gets transfers.
      *
      * @link https://docs.stripe.com/connect/account-capabilities

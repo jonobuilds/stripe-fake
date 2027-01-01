@@ -154,7 +154,7 @@ final readonly class InvoiceDetails
         if ($type === 'self') {
             return ['type' => 'self'];
         }
-        $account = $given->notEmpty('account') ?? throw StripeError::refusedValue('An issuer with type=account needs the account.', $given->name('account'));
+        $account = $given->notEmpty('account') ?? throw StripeError::refusedValue('Must provide `account` if you provide `type=account`', $given->name('account'));
         $this->accounts->ensureExists($account, 'account', $given->name('account'));
 
         return ['type' => 'account', 'account' => $account];
