@@ -11,9 +11,9 @@ The local server has its own version on npm. From 0.11.0 on, it is next to the d
 
 ## 0.17.0 {#v0-17-0}
 
-Not released yet · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.16.0...main)
+1 January 2027 · npm 0.8.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.16.0...v0.17.0)
 
-stripe-fake 0.17.0 has no big new feature. The whole package was reviewed, and about 100 places were corrected where a test could pass although the application was wrong. Most answers were compared with Stripe test mode again.
+stripe-fake 0.17.0 has no big new feature. The whole package was reviewed, and about 100 places were corrected where a test could pass although the application was wrong, or where the fake answered differently from Stripe. Where it was unclear what Stripe does, the answer was compared with Stripe test mode first.
 
 Some tests that pass on 0.16.0 can need a change, above all tests of connected accounts, automatic retries, old payments and long time spans. The [upgrade guide](/guide/upgrade) shows the likely ones, with the code to change.
 
@@ -25,12 +25,15 @@ Some tests that pass on 0.16.0 can need a change, above all tests of connected a
 
 ### Fixed
 
+- **A test could miss that a customer pays twice**, when an earlier test or webhook had turned on automatic retries, as Laravel Cashier does in some webhooks. Settings of the `Stripe` class, such as the retries and the API key, now go back after each test, and the retries also after each webhook of `deliverWebhooks`. [Read the guide](/guide/connection-problems#retries-that-another-part-of-your-application-turns-on).
 - A lost answer reaches JavaScript, Ruby and Go applications too. Their Stripe libraries sent the request again before the application noticed.
 - A request with more than 1,000 values is read in full.
 - On the local server, settings such as `takesCardNumbers()` belong to the key that made them. They used to count for every test.
 - The Rust helper fails a test when the server is gone at its end, starts the server when `STRIPE_FAKE_URL` is empty, and waits for slow webhooks. The Ruby helper also checks a block that ends with `return`.
 - The health check of the Docker image finds a server on another `--port`.
 - The Pest plugin cleans up after the `afterEach` of your test file, so that one can still ask the fake.
+
+For the local server and the JavaScript helper, all of this needs version 0.8.0 or later of the npm package, or of the Docker image. The Rust crate is at 0.4.0, and the helpers for Python, Ruby and Go are at 0.2.0. They need that version of the server to lose several answers.
 
 ### Answers that are different
 

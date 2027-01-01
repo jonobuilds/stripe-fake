@@ -15,6 +15,7 @@ Your application needs no change, because it talks to Stripe and not to the fake
 
 ## Medium impact changes
 
+- [Retries left on by another test](#retries-left-on)
 - [Tests that could never fail](#tests-that-could-never-fail)
 - [Answers that get lost](#answers-that-get-lost)
 - [Cards that Stripe always declines](#cards-that-stripe-always-declines)
@@ -42,7 +43,13 @@ Until 1.0, Composer does not go from 0.16 to 0.17 by itself. Ask for the new ver
 composer require --dev jonobuilds/stripe-fake:^0.17
 ```
 
-If you use the [local server](/guide/local-server) or a helper of another language, update that too. The [changelog](/reference/changelog#v0-17-0) says what is new in them.
+If you use the [local server](/guide/local-server) from npm, version 0.8.0 is the one with these changes. The [Docker image](/guide/docker) has the same version:
+
+```bash
+npm install --save-dev stripe-fake@^0.8
+```
+
+Update a helper of another language together with the server: the Rust crate to 0.4.0, and those for Python, Ruby and Go to 0.2.0. The [changelog](/reference/changelog#v0-17-0) says what is new in them.
 
 ### Webhooks of connected accounts
 
@@ -56,6 +63,14 @@ $stripe->deliverWebhooks($toYourConnectEndpoint, secret: 'whsec_connect', connec
 ```
 
 If one address with one secret takes both, use `connect: null`. [Read more](/guide/connect#webhooks-of-connected-accounts).
+
+### Retries left on by another test {#retries-left-on}
+
+**Likelihood of impact: medium** if you use Laravel Cashier or `Stripe::setMaxNetworkRetries()`
+
+The fake puts the settings of the `Stripe` class back after each test, and the retries also after each webhook that `deliverWebhooks` sends. If `toHaveCapturedOnce` fails now, retries from somewhere else hid that the customer can pay twice. Give the payment an idempotency key.
+
+If your application sets its key or retries only once for all tests, do that before you install the fake. [Read more](/guide/connection-problems#retries-that-another-part-of-your-application-turns-on).
 
 ### Tests that could never fail
 
