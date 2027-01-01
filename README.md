@@ -157,7 +157,7 @@ The fake never guesses. A request that it does not support fails the test and is
 
 ## Updating
 
-The [changelog](https://jonobuilds.github.io/stripe-fake/reference/changelog) lists what each release changed, and the [upgrade guide](https://jonobuilds.github.io/stripe-fake/guide/upgrade) shows which tests can need a change. Until 1.0, Composer only moves to the next minor version when you ask for it, such as with `composer require --dev jonobuilds/stripe-fake:^0.17`.
+The [changelog](https://jonobuilds.github.io/stripe-fake/reference/changelog) lists what each release changed, and the [upgrade guide](https://jonobuilds.github.io/stripe-fake/guide/upgrade) shows which tests can need a change. Until 1.0, Composer only moves to the next minor version when you ask for it, such as with `composer require --dev jonobuilds/stripe-fake:^0.18`.
 
 ## Contributing
 

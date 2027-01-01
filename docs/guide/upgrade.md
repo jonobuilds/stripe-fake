@@ -1,39 +1,65 @@
 ---
-description: Update your tests from stripe-fake 0.16 to 0.17, with the changes that are likely to matter first.
+description: Update your tests from stripe-fake 0.17 to 0.18, with the changes that are likely to matter first.
 ---
 
 # Upgrade guide
 
-This page is about the step from 0.16 to 0.17. What changes [after that](#upgrade-0-18) comes first below. It begins with the changes that most tests can meet. Coming from an older version? Also read [the step to 0.16](#upgrade-0-16) and [the step to 0.15](#upgrade-0-15) below. Before that, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
+This page is about the step from 0.17 to 0.18. It begins with the changes that most tests can meet. Coming from an older version? Also read the steps to [0.17](#upgrade-0-17), [0.16](#upgrade-0-16) and [0.15](#upgrade-0-15) below. Before that, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
 
-Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before. If a test fails after the update, look at your application first: this release finds mistakes that were hidden.
+Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before. If a test fails after the update, look at your application first: this release finds requests that Stripe would refuse.
 
 ## High impact changes
 
 - [Updating the package](#updating-the-package)
-- [Webhooks of connected accounts](#webhooks-of-connected-accounts)
 
 ## Medium impact changes
 
-- [Retries left on by another test](#retries-left-on)
-- [Tests that could never fail](#tests-that-could-never-fail)
-- [Answers that get lost](#answers-that-get-lost)
-- [Cards that Stripe always declines](#cards-that-stripe-always-declines)
-- [Made-up tax IDs, email addresses and page addresses](#made-up-values)
-- [Keys that are not secret](#keys-that-are-not-secret)
+- [Connected accounts with made-up details](#connected-accounts-with-made-up-details)
+- [The words on an invoice](#words-on-an-invoice)
+- [The words of an error](#words-of-an-error)
 
 ## Low impact changes
 
-- [Repeating a request after a day](#repeating-a-request-after-a-day)
-- [Amounts and time limits of payment methods](#amounts-and-time-limits)
-- [The available balance after a refund](#the-available-balance)
-- [Card forms and the customer portal](#card-forms-and-the-portal)
-- [JSON sent to the local server](#json-sent-to-the-local-server)
+- [Settings that do not fit together](#settings-that-do-not-fit)
+- [Tax IDs of existing customers in Checkout](#tax-ids-in-checkout)
+- [Evidence of a dispute](#evidence-of-a-dispute)
 - [Everything else](#everything-else)
 
 ## Upgrading to 0.18 from 0.17 {#upgrade-0-18}
 
-0.18 is not released yet. These are the changes that a test can meet.
+### Updating the package
+
+**Likelihood of impact: high**
+
+Until 1.0, Composer does not go from 0.17 to 0.18 by itself. Ask for the new version, then run your tests:
+
+```bash
+composer require --dev jonobuilds/stripe-fake:^0.18
+```
+
+If you use the [local server](/guide/local-server) from npm, version 0.9.0 is the one with these changes. The [Docker image](/guide/docker) has the same version:
+
+```bash
+npm install --save-dev stripe-fake@^0.9
+```
+
+The Rust crate and the helpers for Python, Ruby and Go have not changed. They work with the new server.
+
+### Connected accounts with made-up details {#connected-accounts-with-made-up-details}
+
+**Likelihood of impact: medium** if you create connected accounts with their details
+
+The details of an account and its people are checked as at Stripe, and so is whether a capability exists in the country of the account. An account without the full Stripe Dashboard has to request `transfers`:
+
+```php
+$stripe->accounts->create([
+    'type' => 'custom',
+    'capabilities' => ['card_payments' => ['requested' => true]], // [!code --]
+    'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]], // [!code ++]
+]);
+```
+
+For a made-up phone number, use one that could exist, such as `+14155552671`. Stripe returns it in this form, whichever way you write it.
 
 ### The words on an invoice {#words-on-an-invoice}
 
@@ -58,21 +84,20 @@ Many errors have Stripe's own words, and those about something unknown no longer
 
 Checkout Sessions, payment links, configurations of the customer portal, schedules and invoices refuse what Stripe refuses. If a test fails with such an error, your application would have failed at Stripe. Correct the request. The [changelog](/reference/changelog#v0-18-0) names the most likely ones.
 
-### Connected accounts with made-up details {#connected-accounts-with-made-up-details}
+### Tax IDs of existing customers in Checkout {#tax-ids-in-checkout}
 
-**Likelihood of impact: medium** if you create connected accounts with their details
+**Likelihood of impact: low**
 
-The details of an account and its people are checked as at Stripe, and so is whether a capability exists in the country of the account. An account without the full Stripe Dashboard has to request `transfers`:
+To collect a tax ID from a customer that exists already, a Checkout Session has to be allowed to save the name, and the address when the customer has none:
 
 ```php
-$stripe->accounts->create([
-    'type' => 'custom',
-    'capabilities' => ['card_payments' => ['requested' => true]], // [!code --]
-    'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]], // [!code ++]
+$client->checkout->sessions->create([
+    'customer' => $customer->id,
+    'tax_id_collection' => ['enabled' => true],
+    'customer_update' => ['name' => 'auto', 'address' => 'auto'], // [!code ++]
+    // ...
 ]);
 ```
-
-For a made-up phone number, use one that could exist, such as `+14155552671`. Stripe returns it in this form, whichever way you write it.
 
 ### Evidence of a dispute {#evidence-of-a-dispute}
 
@@ -80,9 +105,15 @@ For a made-up phone number, use one that could exist, such as `+14155552671`. St
 
 A new dispute already has what Stripe knows about the payment in its `evidence`. A test that expects it to be empty needs a change.
 
+### Everything else
+
+**Likelihood of impact: low**
+
+The rest concerns details that few tests read, or requests that Stripe refuses. The changelog lists [every answer that is different](/reference/changelog#v0-18-0), by area.
+
 ## Upgrading to 0.17 from 0.16 {#upgrade-0-17}
 
-### Updating the package
+### Updating to 0.17
 
 **Likelihood of impact: high**
 
@@ -194,7 +225,7 @@ A refund or dispute of settled money lowers `available` of the balance. It lower
 
 Paths below `/v1` take a form, and refuse JSON as Stripe does. This is only about requests that you write by hand. Paths below `/v2` still take JSON.
 
-### Everything else
+### Everything else in 0.17
 
 **Likelihood of impact: low**
 
