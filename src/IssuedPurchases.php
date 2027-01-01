@@ -40,6 +40,9 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     /** Hotels, airlines and car rental get longer at Stripe. */
     private const DAYS_HELD = 7;
 
+    /** The codes of Conexxus for what was sold, by type. Checked in Stripe test mode on 2027-01-01. */
+    private const FUELS = ['diesel' => '019', 'other' => '099', 'unleaded_plus' => '002', 'unleaded_regular' => '001', 'unleaded_super' => '003'];
+
     /** The seller of Stripe test mode. Checked on 2026-12-31. */
     private const SELLER = [
         'category' => 'transportation_services', 'city' => 'San Francisco', 'country' => 'US', 'name' => 'Rocket Rides', 'network_id' => '1234567890', 'postal_code' => '94103', 'state' => 'CA',
@@ -139,6 +142,12 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
      */
     private static function refusalInTests(Record $card, array $given): ?string
     {
+        if (is_int($given['merchant_amount'] ?? null) && $given['merchant_amount'] < 1) {
+            throw StripeError::rule('This value must be greater than or equal to 1.', code: 'parameter_invalid_integer');
+        }
+        if (isset($given['merchant_amount']) && ! isset($given['merchant_currency'])) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::rule("Cannot set 'merchant_amount' without 'merchant_currency'.");
+        }
         if (isset($given['amount'], $given['merchant_amount'])) {
             throw StripeError::rule("'amount' and 'merchant_amount' cannot be used together.");
         }
@@ -158,6 +167,60 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             ((is_array($given['amount_details'] ?? null) ? $given['amount_details'] : [])['cashback_amount'] ?? 0) > 0 => 'not_allowed',
             default => null,
         };
+    }
+
+    /**
+     * What a gas station says. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/issuing/controls/fleet
+     *
+     * @param  array<string, mixed>  $given
+     * @return array{fleet: array<array-key, mixed>|null, fuel: array<array-key, mixed>|null}
+     */
+    private static function atPump(array $given): array
+    {
+        $fleet = is_array($given['fleet'] ?? null) ? $given['fleet'] : null;
+        $fuel = is_array($given['fuel'] ?? null) ? $given['fuel'] : null;
+        if ($fleet === null && $fuel === null) {
+            return ['fleet' => null, 'fuel' => null];
+        }
+        $said = is_array($fleet['cardholder_prompt_data'] ?? null) ? $fleet['cardholder_prompt_data'] : null;
+        if (isset($said['unspecified_id'])) {
+            $said['alphanumeric_id'] = $said['unspecified_id']; // Its older name.
+        }
+        if (isset($fuel['type']) && is_string($fuel['type'])) {
+            $fuel['industry_product_code'] ??= self::FUELS[$fuel['type']] ?? null;
+        }
+        $isSold = array_diff_key(array_filter($fuel ?? [], fn (mixed $value): bool => $value !== null && $value !== 'other'), ['industry_product_code' => 1]) !== [] || isset($fuel['type']);
+
+        return [
+            'fleet' => ['cardholder_prompt_data' => $said] + self::texts($fleet ?? []) + ['purchase_type' => null, 'reported_breakdown' => null, 'service_type' => null],
+            'fuel' => $isSold && $fuel !== null ? self::texts($fuel) : null,
+        ];
+    }
+
+    /**
+     * Stripe answers with decimals as text.
+     *
+     * @param  array<array-key, mixed>  $given
+     * @return array<array-key, mixed>
+     */
+    private static function texts(array $given): array
+    {
+        foreach ($given as $name => $value) {
+            $given[$name] = match (true) {
+                is_array($value) => self::texts($value),
+                str_ends_with((string) $name, '_decimal') && (is_int($value) || is_float($value)) => (string) $value,
+                default => $value,
+            };
+        }
+
+        return $given;
+    }
+
+    private static function withText(mixed $given): mixed
+    {
+        return is_array($given) ? self::texts($given) : $given;
     }
 
     /**
@@ -207,8 +270,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             },
             'cardholder' => $holder instanceof Record ? $holder->id : null,
             'currency' => $currency,
-            'fleet' => $given['fleet'] ?? null,
-            'fuel' => $given['fuel'] ?? null,
+            ...self::atPump($given),
             'merchant_amount' => 0,
             'merchant_currency' => $merchantCurrency,
             'merchant_data' => [...$seller, 'category_code' => self::code($seller['category'])],
@@ -341,7 +403,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         $authorization = $this->find(self::AUTHORIZATION, $id, $request->account());
         $challenge = $authorization->map('fraud_challenges')[0] ?? null;
         if (! is_array($challenge) || $challenge['status'] !== 'pending') {
-            throw StripeError::rule('This authorization has no fraud challenge that waits for an answer.');
+            throw StripeError::rule('There was no fraud challenge on this authorization to respond to.');
         }
 
         return $this->change($authorization, $version, fn (): array => ['fraud_challenges' => [['status' => $given['confirmed'] === true ? 'verified' : 'rejected'] + $challenge]]);
@@ -717,7 +779,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         $given = Input::read($request, $version, 'POST '.self::PATH.'/authorizations/{id}/'.($isApproved ? 'approve' : 'decline'));
         $authorization = $this->find(self::AUTHORIZATION, $id, $request->account());
         if ($authorization->map('pending_request') === []) {
-            throw StripeError::rule('This authorization has no request that waits for an answer.');
+            throw StripeError::rule('The period for acting on this authorization has passed and it is no longer pending approval. Please see https://stripe.com/docs/issuing/controls/real-time-authorizations#authorization-handling');
         }
         $authorization->values = Input::merge($authorization->values, array_intersect_key($given, ['metadata' => 1]));
         $this->conclude($authorization, $isApproved, $isApproved ? 'webhook_approved' : 'webhook_declined', is_int($given['amount'] ?? null) ? $given['amount'] : null);
@@ -732,7 +794,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function capture(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/capture');
-        $authorization = $this->pending($id, $request->account());
+        $authorization = $this->pending($id, $request->account(), 'Full, partial and over captures require that the authorization is approved and in the pending state.');
         $left = max(0, $authorization->number('amount') - $this->captured($authorization));
         $amount = is_int($given['capture_amount'] ?? null) ? $given['capture_amount'] : $left;
         $card = $authorization->values['card'];
@@ -742,7 +804,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         $transaction = $this->transaction($card, 'capture', -$amount, -self::atSeller($authorization, $amount), [
             ...array_intersect_key($authorization->values, ['amount_details' => 1, 'cardholder' => 1, 'currency' => 1, 'merchant_currency' => 1, 'merchant_data' => 1, 'token' => 1, 'wallet' => 1]),
             'authorization' => $authorization->id,
-            'purchase_details' => $given['purchase_details'] ?? null,
+            'purchase_details' => self::withText($given['purchase_details'] ?? null),
         ], $authorization, isLast: ($given['close_authorization'] ?? true) !== false);
         if ($authorization->text('status') !== 'pending') { // Its event only names the status. Checked in Stripe test mode on 2026-12-31.
             $before = clone $authorization;
@@ -755,11 +817,11 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     }
 
     /** @param  list<string>  $statuses */
-    private function pending(string $id, ?string $account, array $statuses = ['pending']): Record
+    private function pending(string $id, ?string $account, string $problem, array $statuses = ['pending']): Record
     {
         $authorization = $this->find(self::AUTHORIZATION, $id, $account);
         if (! $authorization->is('approved') || ! in_array($authorization->text('status'), $statuses, true)) {
-            throw StripeError::rule("This needs an authorization that was approved and is still pending. This one has the status {$authorization->text('status')}.");
+            throw StripeError::rule($problem);
         }
 
         return $authorization;
@@ -778,7 +840,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             'balance_transaction' => null,
             'card' => $card->id,
             'merchant_amount' => $merchantAmount,
-            'network_data' => ['authorization_code' => null, 'processing_date' => gmdate('Y-m-d', Clock::now()), 'transaction_id' => Id::make('test')],
+            'network_data' => ['authorization_code' => sprintf('%06d', random_int(0, 999_999)), 'processing_date' => gmdate('Y-m-d', Clock::now()), 'transaction_id' => Id::make('test')],
             'type' => $type,
         ]));
         if ($authorization !== null) {
@@ -799,7 +861,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     {
         Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/expire');
 
-        return $this->change($this->pending($id, $request->account()), $version, $this->endOf(...));
+        return $this->change($this->pending($id, $request->account(), 'Authorization must be approved to be able to be expired.'), $version, $this->endOf(...));
     }
 
     /** @return array{status: string} */
@@ -831,16 +893,16 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/finalize_amount');
 
-        $authorization = $this->pending($id, $request->account());
+        $authorization = $this->pending($id, $request->account(), 'Authorization must be approved in order to finalize the amount.');
 
-        return $this->change($authorization, $version, fn (): array => array_intersect_key($given, ['fleet' => 1, 'fuel' => 1]) + ['amount' => $given['final_amount'], 'merchant_amount' => self::atSeller($authorization, is_int($given['final_amount']) ? $given['final_amount'] : 0)]);
+        return $this->change($authorization, $version, fn (): array => array_filter(self::atPump($given), is_array(...)) + ['amount' => $given['final_amount'], 'merchant_amount' => self::atSeller($authorization, is_int($given['final_amount']) ? $given['final_amount'] : 0)]);
     }
 
     /** @link https://docs.stripe.com/api/issuing/authorizations/test_mode_increment */
     private function increment(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/increment');
-        $authorization = $this->pending($id, $request->account());
+        $authorization = $this->pending($id, $request->account(), 'Authorization must be approved to be able to be incremented.');
         $amount = is_int($given['increment_amount']) ? $given['increment_amount'] : 0;
         $authorization->values['pending_request'] = [
             'amount' => $amount, 'amount_details' => null, 'currency' => $authorization->text('currency'), 'is_amount_controllable' => $given['is_amount_controllable'] ?? false,
@@ -857,7 +919,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
     private function reverse(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS.'/authorizations/{id}/reverse');
-        $authorization = $this->pending($id, $request->account());
+        $authorization = $this->pending($id, $request->account(), 'Authorization must be approved to be able to be reversed.');
         if ($authorization->is('_isReversed')) {
             throw StripeError::rule('Authorization is already partially reversed.');
         }
@@ -905,7 +967,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             'currency' => $card->text('currency'),
             'merchant_currency' => $asked,
             'merchant_data' => [...$seller, 'category_code' => self::code($seller['category'])],
-            'purchase_details' => $given['purchase_details'] ?? null,
+            'purchase_details' => self::withText($given['purchase_details'] ?? null),
         ], null);
         $this->wearOut($card);
 
@@ -952,6 +1014,9 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
      */
     private function dispute(array $given, RecordedRequest $request): array
     {
+        if (isset($given['transaction']) && isset($given['treasury'])) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::rule('You may only specify one of these parameters: transaction, treasury.', 'transaction');
+        }
         $debit = is_array($given['treasury'] ?? null) && is_string($given['treasury']['received_debit'] ?? null) ? $given['treasury']['received_debit'] : null;
         foreach ($debit === null ? [] : $this->library->records(self::TRANSACTION, $request->account()) as $one) {
             if (($one->map('treasury')['received_debit'] ?? null) === $debit) {
@@ -961,7 +1026,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if ($debit !== null && ! isset($given['transaction'])) {
             throw StripeError::noSuch(400, 'received debit', $debit, 'treasury[received_debit]');
         }
-        $id = is_string($given['transaction'] ?? null) ? $given['transaction'] : throw StripeError::rule('Give the transaction, or the received_debit of a financial account.', 'transaction');
+        $id = is_string($given['transaction'] ?? null) ? $given['transaction'] : throw StripeError::rule('You may only specify one of these parameters: ["transaction", "treasury"].', 'transaction');
         $purchase = $this->library->record(self::TRANSACTION, $id, $request->account()) ?? throw StripeError::noSuch(400, 'issuing transaction', $id, 'transaction');
         if ($purchase->text('type') !== 'capture') {
             throw StripeError::rule('A refund cannot be disputed, only a transaction of the type capture.', 'transaction');
@@ -969,6 +1034,7 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if ($purchase->text('dispute') !== null) {
             throw StripeError::rule('This transaction has already been disputed.', 'transaction');
         }
+        $this->ensureProof($given['evidence'] ?? null, $request->account());
         $evidence = is_array($given['evidence'] ?? null) && $given['evidence'] !== [] ? $given['evidence'] : throw StripeError::missingParameter('evidence');
         if (! isset($evidence['reason'])) {
             throw StripeError::missingParameter('evidence[reason]');
@@ -1006,6 +1072,10 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
             $given['amount'] = $this->disputed($given['amount'], $purchase);
         }
         $evidence = $given['evidence'] ?? null;
+        $this->ensureProof($evidence, $dispute->account);
+        if (is_array($evidence) && ! isset($evidence['reason'])) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::missingParameter('evidence[reason]');
+        }
         unset($given['evidence']);
 
         return [...Input::merge($dispute->values, $given), 'evidence' => $this->evidence(is_array($evidence) ? $evidence : [], $dispute->map('evidence'), $dispute->account)];
@@ -1040,14 +1110,24 @@ final readonly class IssuedPurchases implements Deadlines, Endpoints
         if (array_diff_key($given, ['reason' => 1, $reason => 1]) !== []) { // Checked in Stripe test mode on 2026-12-31, like the rest here.
             throw StripeError::rule("The evidence has to go with its reason, which is {$reason}.", 'reason');
         }
-        foreach ($new as $name => $value) {
-            [$kind, $called] = $name === 'original_transaction' ? [self::TRANSACTION, 'issuing transaction'] : ['file', 'file upload'];
-            if (in_array($name, ['additional_documentation', 'card_statement', 'cash_receipt', 'check_image', 'original_transaction'], true) && is_string($value) && $value !== '' && $this->library->record($kind, $value, $account) === null) {
-                throw StripeError::noSuch(400, $called, $value, "evidence[{$reason}][{$name}]");
-            }
+        if ($old === [] && is_string($before['reason'] ?? null) && is_array($before[$before['reason']] ?? null)) {
+            $old = array_intersect_key($before[$before['reason']], array_flip(self::DETAILS[$reason] ?? [])); // Checked in Stripe test mode on 2027-01-01.
         }
 
         return ['reason' => $reason, $reason => [...array_fill_keys(self::DETAILS[$reason] ?? [], null), ...$old, ...$new]];
+    }
+
+    /** The files and the purchase that prove something have to be there, whatever the reason is. */
+    private function ensureProof(mixed $evidence, ?string $account): void
+    {
+        foreach (is_array($evidence) ? $evidence : [] as $reason => $details) {
+            foreach (is_array($details) ? $details : [] as $name => $value) {
+                [$kind, $called] = $name === 'original_transaction' ? [self::TRANSACTION, 'issuing transaction'] : ['file', 'file_upload'];
+                if (in_array($name, ['additional_documentation', 'card_statement', 'cash_receipt', 'check_image', 'original_transaction'], true) && is_string($value) && $value !== '' && $this->library->record($kind, $value, $account) === null) {
+                    throw StripeError::noSuch(400, $called, $value, "evidence[{$reason}][{$name}]");
+                }
+            }
+        }
     }
 
     /** @link https://docs.stripe.com/api/issuing/disputes/submit */

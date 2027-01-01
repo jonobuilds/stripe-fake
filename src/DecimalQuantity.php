@@ -29,7 +29,7 @@ final class DecimalQuantity
         }
         $value = (string) $params->string('quantity_decimal');
         if (preg_match('/^(-?)([0-9]+)(?:\.([0-9]+))?$/', $value, $parts) !== 1) {
-            throw StripeError::notANumber($name);
+            throw StripeError::notANumber($name, $value);
         }
         if ($parts[1] === '-') {
             throw StripeError::refusedValue('A quantity cannot be negative.', $name);

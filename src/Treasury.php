@@ -68,9 +68,6 @@ final readonly class Treasury implements Endpoints
             filters: ['financial_account' => 'financial_account', 'status' => 'status', 'status_transitions' => '', 'order_by' => ''],
             order: fn (array $shown, array $given): mixed => ($given['order_by'] ?? null) === 'posted_at' && is_array($shown['status_transitions']) ? $shown['status_transitions']['posted_at'] : $shown['created'],
             isListed: function (array $shown, array $given): bool {
-                if (isset($given['status_transitions']) && (($given['status'] ?? null) !== 'posted' || ($given['order_by'] ?? null) !== 'posted_at')) {
-                    throw StripeError::rule('A list by status_transitions also needs status=posted and order_by=posted_at.', 'order_by');
-                }
                 $posted = is_array($given['status_transitions'] ?? null) ? $given['status_transitions']['posted_at'] ?? null : null;
 
                 return Lists::isWithin($posted, is_array($shown['status_transitions']) ? $shown['status_transitions']['posted_at'] ?? 0 : 0);
@@ -86,8 +83,7 @@ final readonly class Treasury implements Endpoints
 
         return [
             ...$this->accounts->routes(),
-            ...$transactions->routes(),
-            ...$entries->routes(),
+            ...$this->checked([...$transactions->routes(), ...$entries->routes()]),
             'POST '.self::ACCOUNTS => $this->open(...),
             'POST '.self::ACCOUNTS.'/{id}' => $this->update(...),
             'POST '.self::ACCOUNTS.'/{id}/close' => $this->close(...),
@@ -110,6 +106,39 @@ final readonly class Treasury implements Endpoints
         ];
     }
 
+    /**
+     * Lists that only take what there is. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array<string, Closure(RecordedRequest, ApiVersion, string, string): Response>  $routes
+     * @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response>
+     */
+    public function checked(array $routes): array
+    {
+        foreach ($routes as $endpoint => $answer) {
+            if (str_starts_with($endpoint, 'GET ') && ! str_contains($endpoint, '{')) {
+                $routes[$endpoint] = function (RecordedRequest $request, ApiVersion $version, string $id = '', string $other = '') use ($endpoint, $answer): Response {
+                    $given = Input::read($request, $version, $endpoint);
+                    if (isset($given['financial_account'])) {
+                        $this->account(is_string($given['financial_account']) ? $given['financial_account'] : '', $request->account());
+                    }
+                    if (is_string($given['transaction'] ?? null) && $this->library->record(self::TRANSACTION, $given['transaction'], $request->account()) === null) {
+                        throw StripeError::noSuch(400, 'transaction', $given['transaction'], 'transaction');
+                    }
+                    $params = Parameters::ofPage($request);
+                    Lists::range($params, 'effective_at');
+                    if (is_array($request->params['status_transitions'] ?? null)) {
+                        Lists::range($params->nested('status_transitions', null), 'posted_at');
+                    }
+                    TreasuryRules::ensureOrder($given);
+
+                    return $answer($request, $version, $id, $other);
+                };
+            }
+        }
+
+        return $routes;
+    }
+
     public function account(string $id, ?string $owner, int $status = 400): Record
     {
         return $this->library->record(self::ACCOUNT, $id, $owner) ?? throw StripeError::noSuch($status, 'financial_account', $id, $status === 404 ? 'id' : 'financial_account');
@@ -130,7 +159,8 @@ final readonly class Treasury implements Endpoints
     public function ensureFeature(Record $account, string $feature, ?string $direction = null): void
     {
         if (($account->map('_features')[$feature] ?? null) !== 'active') {
-            throw StripeError::rule("The financial account {$account->id} needs the feature {$feature} for this. Ask for it in its features.", 'financial_account');
+            $part = explode('.', $feature)[0];
+            throw StripeError::rule("The FinancialAccount ({$account->id}) has not requested access to `{$feature}`. Request the {$part} feature through /v1/treasury/financial_accounts/{$account->id}/features and try again.", 'financial_account');
         }
         if ($direction !== null && self::isRestricted($account, $direction) && in_array($feature, self::RESTRICTIONS[$direction], true)) {
             throw StripeError::rule("The platform_restrictions of the financial account {$account->id} have {$direction} restricted, so it has no {$feature}.", 'financial_account');
@@ -276,8 +306,12 @@ final readonly class Treasury implements Endpoints
     private function open(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::ACCOUNTS);
-        if (($given['supported_currencies'] ?? null) !== ['usd']) {
-            throw StripeError::rule('A financial account only holds usd.', 'supported_currencies');
+        foreach (is_array($given['supported_currencies'] ?? null) ? $given['supported_currencies'] : [] as $place => $currency) {
+            $currency = is_string($currency) ? $currency : '';
+            Currencies::ensure($currency, "supported_currencies[{$place}]", Currencies::isKnown($currency) ? null : 'usd');
+            if (strtolower($currency) !== 'usd') {
+                throw StripeError::rule("{$currency} is not yet supported on financial accounts. Please try again with one of the following currencies which financial accounts currently support: usd.", 'supported_currencies');
+            }
         }
         $features = is_array($given['features'] ?? null) ? Library::named($given['features']) : [];
         unset($given['features']);
@@ -307,8 +341,15 @@ final readonly class Treasury implements Endpoints
         $account = $this->account($id, $request->account(), 404);
         $features = is_array($given['features'] ?? null) ? Library::named($given['features']) : [];
         unset($given['features']);
+        if (isset($given['forwarding_settings']) && $account->text('status') !== 'closed') {
+            throw StripeError::rule('You can update `forwarding_settings` only after the FinancialAccount is closed.');
+        }
         $this->forward($given, $account);
         unset($given['forwarding_settings']);
+        $addresses = is_array($features['financial_addresses'] ?? null) ? $features['financial_addresses']['aba'] ?? null : null;
+        if (is_array($addresses) && ($addresses['requested'] ?? null) === false && ($account->map('_features')['financial_addresses.aba'] ?? null) === 'active') {
+            throw StripeError::rule('The financial_addresses.aba feature cannot be unrequested once it has been activated.');
+        }
         $before = clone $account;
         $account->values = Input::merge($account->values, $given);
         $this->request($account, $features);

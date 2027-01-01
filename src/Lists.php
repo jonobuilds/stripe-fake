@@ -33,6 +33,12 @@ final readonly class Lists implements Endpoints
     /** Where such an object need not exist, and the list is empty then. Checked in Stripe test mode on 2027-01-01. */
     private const UNCHECKED = ['charge' => ['payment_intent'], 'checkout.session' => ['payment_intent'], 'dispute' => ['charge']];
 
+    /** The same for the lists of Issuing. Checked in Stripe test mode on 2027-01-01. */
+    private const ISSUED = ['card' => 'issuing card', 'cardholder' => 'issuing cardholder', 'personalization_design' => 'issuing personalization design', 'transaction' => 'issuing transaction'];
+
+    /** Filters that are a time or a range of times. */
+    private const TIMES = ['arrival_date', 'canceled_at', 'completed_at', 'created', 'due_date', 'effective_at'];
+
     public function __construct(private Library $library) {}
 
     /** @return array<string, Closure(RecordedRequest, ApiVersion, string, string): Response> */
@@ -76,11 +82,17 @@ final readonly class Lists implements Endpoints
             if ($name === 'payment_link' && is_string($value) && $this->library->record($name, $value, $request->account()) === null) {
                 throw StripeError::noSuch(400, 'payment link', $value, $name);
             }
+            if (str_starts_with($kind, 'issuing.') && isset(self::ISSUED[$name]) && is_string($value) && $this->library->record("issuing.{$name}", $value, $request->account()) === null) {
+                throw StripeError::noSuch(400, self::ISSUED[$name], $value, $name);
+            }
             if (isset(self::NAMES[$name]) && is_string($value) && $this->library->find($name, $value, $request->account()) === null && ! in_array($name, self::UNCHECKED[$kind] ?? [], true)) {
                 throw StripeError::noSuch(self::NAMES[$name], $name, $value, $name);
             }
         }
 
+        foreach (self::TIMES as $name) {
+            self::range(Parameters::ofPage($request), $name);
+        }
         if ($order !== null) {
             $time = fn (object $shown): mixed => $order(Library::named((array) $shown), $given);
             uasort($all, fn (object $one, object $other): int => $time($other) <=> $time($one)); // Keeps the newest first where the time is the same.
@@ -106,7 +118,7 @@ final readonly class Lists implements Endpoints
             fn (object $shown): array => Library::named((array) $shown),
             Parameters::ofPage($request),
             $request->path,
-            fn (string $id, string $name): StripeError => StripeError::noSuch(400, $kind, $id, $name),
+            fn (string $id, string $name): StripeError => StripeError::noSuch(400, str_replace(['issuing.', '_'], ['issuing ', str_starts_with($kind, 'issuing.') ? ' ' : '_'], $kind), $id, $name),
         );
     }
 
@@ -135,9 +147,9 @@ final readonly class Lists implements Endpoints
         if (! $params->has($name)) {
             return null;
         }
-        $read = fn (mixed $value, string $param): int => is_string($value) && preg_match('/^[0-9]{1,12}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($param);
+        $read = fn (mixed $value, string $param): int => is_string($value) && preg_match('/^-?[0-9]{1,12}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($param, is_string($value) ? $value : null);
         if ($params->isPlain($name)) {
-            return $read($params->string($name), "{$name}[eq]");
+            return $read($params->string($name), "{$params->name($name)}[eq]");
         }
         $given = $params->nested($name, null);
         $given->ensureOnly(['gt', 'gte', 'lt', 'lte']);

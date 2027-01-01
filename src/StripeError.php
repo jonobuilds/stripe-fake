@@ -216,7 +216,7 @@ final class StripeError extends Exception
 
     public static function refusedCountry(string $country, string $param): self
     {
-        return self::rule("Country '{$country}' is unknown. Try using a 2-character alphanumeric country code instead, such as 'US', 'EG', or 'GB'.", $param);
+        return self::rule("Country '{$country}' is unknown. Try using a 2-character alphanumeric country code instead, such as 'US', 'EG', or 'GB'. A full list of country codes is available at https://stripe.com/docs/api/country_codes", $param);
     }
 
     /** Checked in Stripe test mode on 2026-12-30. */
@@ -267,15 +267,28 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'parameter_unknown', "Received unknown parameter: {$name}.", $name);
     }
 
-    /** Stripe test mode sends no code for these three, checked on 2026-12-28. */
-    public static function notANumber(string $name): self
+    /** Stripe test mode sends no code for these, checked on 2026-12-28 and 2027-01-01. */
+    public static function notANumber(string $name, string $value): self
     {
-        return self::invalidRequest(400, null, "Invalid decimal for {$name}.", $name);
+        return self::invalidRequest(400, null, "Invalid decimal: {$value}", $name);
     }
 
-    public static function notABoolean(string $name): self
+    public static function notABoolean(string $name, string $value): self
     {
-        return self::invalidRequest(400, null, "Invalid boolean for {$name}: must be true or false.", $name);
+        return self::invalidRequest(400, null, "Invalid boolean: {$value}", $name);
+    }
+
+    /** @param  list<string>  $allowed */
+    public static function notOneOf(string $name, array $allowed): self
+    {
+        $last = array_pop($allowed);
+
+        return self::invalidRequest(400, null, "Invalid {$name}: must be one of ".($allowed === [] ? '' : implode(', ', $allowed).(count($allowed) > 1 ? ', or ' : ' or ')).$last, $name);
+    }
+
+    public static function notMetadata(string $name): self
+    {
+        return self::invalidRequest(400, null, 'Invalid value for `metadata`. Metadata must be a single object containing key-value pairs.  See the metadata documentation for more details: https://docs.stripe.com/api/metadata', $name);
     }
 
     /** @link https://docs.stripe.com/error-codes#charge-already-captured */
@@ -284,9 +297,9 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'charge_already_captured', "Charge {$id} has already been captured.");
     }
 
-    public static function notAnObject(string $name): self
+    public static function notAnObject(string $name, bool $isList = false): self
     {
-        return self::invalidRequest(400, null, "Invalid object: {$name} takes several values, not one.", $name);
+        return self::invalidRequest(400, null, $isList ? 'Invalid array' : 'Invalid object', $name);
     }
 
     /** Checked in Stripe test mode on 2026-12-28. */
@@ -347,9 +360,9 @@ final class StripeError extends Exception
     }
 
     /** @link https://docs.stripe.com/error-codes#parameter-invalid-integer */
-    public static function notAnInteger(string $name): self
+    public static function notAnInteger(string $name, ?string $value = null): self
     {
-        return self::invalidRequest(400, 'parameter_invalid_integer', "Invalid integer for {$name}. Amounts are positive integers in the smallest currency unit.", $name);
+        return self::invalidRequest(400, 'parameter_invalid_integer', $value === null ? "Invalid integer for {$name}. Amounts are positive integers in the smallest currency unit." : "Invalid integer: {$value}", $name);
     }
 
     /**
@@ -885,13 +898,13 @@ final class StripeError extends Exception
      */
     public static function missingRefundTarget(): self
     {
-        return self::invalidRequest(400, null, 'A refund needs a payment_intent or a charge.');
+        return self::invalidRequest(400, null, 'One of the following params should be provided for this request: payment_intent or charge.');
     }
 
     /** Stripe test mode answers this, checked on 2026-12-28. */
     public static function twoRefundTargets(): self
     {
-        return self::invalidRequest(400, null, 'A refund takes a payment_intent or a charge, not both.', 'charge');
+        return self::invalidRequest(400, null, 'You may only specify one of these parameters: charge, payment_intent.', 'charge');
     }
 
     /**

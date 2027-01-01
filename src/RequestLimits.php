@@ -58,7 +58,9 @@ final class RequestLimits
             $here = ltrim($place.'.'.(is_int($key) || isset($lengths["{$place}.*"]) ? '*' : $key), '.');
             if (is_array($value)) {
                 $key === 'metadata' || str_ends_with((string) $key, '_metadata') ? self::ensureMetadata($value, $name) : self::walk($value, $name, $here, $lengths, $request);
-            } elseif (is_string($value) && $value !== '') {
+            } elseif ($value === '') {
+                OtherValueRules::ensureNotEmpty($name, $request->path);
+            } elseif (is_string($value)) {
                 self::ensureText(str_contains($name, 'statement_descriptor') ? trim($value) : $value, $name, $lengths[$here] ?? self::USUAL);
                 if ((in_array($key, self::PAGES, true) && preg_match(self::OWN_CHECK, $request->path) !== 1) || ($key === 'url' && str_ends_with($parent, '[redirect]'))) {
                     self::ensurePage($value, $name);
@@ -83,7 +85,8 @@ final class RequestLimits
         if (strlen($value) <= $most || mb_strlen($value) <= $most) {
             return;
         }
-        throw StripeError::refusedValue($name === 'phone'
+        // Short texts come back whole. Checked in Stripe test mode on 2027-01-01.
+        throw StripeError::refusedValue($name === 'phone' || $most <= 14
             ? "Invalid string length: {$value} must be at most {$most} characters"
             : 'Invalid string: '.self::shortened($value)."; must be at most {$most} characters", $name);
     }

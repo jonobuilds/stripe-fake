@@ -223,7 +223,7 @@ final readonly class Parameters
     public function amount(string $name, string $value): int
     {
         if (! self::isAmount($value)) {
-            throw StripeError::notAnInteger($this->name($name));
+            throw StripeError::notAnInteger($this->name($name), preg_match('/^-?[0-9]+$/', $value) === 1 ? null : $value);
         }
 
         return (int) $value;
@@ -264,8 +264,8 @@ final readonly class Parameters
         return match ($this->string($name)) {
             'true' => true,
             null, 'false' => false,
-            '', '0', '1' => throw $this->unsupported("a value other than true or false for {$this->name($name)}"),
-            default => throw StripeError::refusedValue("{$this->name($name)} is true or false.", $this->name($name)), // Checked in Stripe test mode on 2026-12-30.
+            '0', '1' => throw $this->unsupported("a value other than true or false for {$this->name($name)}"),
+            default => throw StripeError::notABoolean($this->name($name), (string) $this->string($name)), // Checked in Stripe test mode on 2026-12-30.
         };
     }
 
@@ -292,7 +292,7 @@ final readonly class Parameters
     {
         $value = $this->notEmpty($name);
 
-        return $value === null || in_array($value, $allowed, true) ? $value : throw StripeError::refusedValue("{$this->name($name)} is one of ".implode(', ', $allowed).'.', $this->name($name));
+        return $value === null || in_array($value, $allowed, true) ? $value : throw StripeError::notOneOf($this->name($name), $allowed);
     }
 
     /** @param  list<string>  $allowed */
@@ -315,6 +315,9 @@ final readonly class Parameters
         $value = $this->values[$name] ?? [];
         if ($value === '' && $name === 'metadata') { // Something new has none to remove. Checked in Stripe test mode on 2027-01-01.
             throw StripeError::emptyParameter($this->name($name));
+        }
+        if (! is_array($value) && $name === 'metadata') {
+            throw StripeError::notMetadata($this->name($name));
         }
         if (! is_array($value)) {
             throw $this->unsupported("a plain value for {$this->name($name)}");

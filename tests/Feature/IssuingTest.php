@@ -75,7 +75,7 @@ it('delivers a physical card', function () {
     expect($delivered->shipping->status)->toBe('delivered')
         ->and($this->fake->lastEvent('issuing_card.updated')->decoded()->data->previous_attributes->shipping->status)->toBe('shipped');
     helper("cards/{$card}/shipping/ship");
-})->throws(InvalidRequestException::class, 'cannot become shipped');
+})->throws(InvalidRequestException::class, 'shipping status is unavailable');
 
 it('holds and takes the money of a purchase', function () {
     $card = issued();
@@ -204,7 +204,7 @@ it('disputes a purchase', function (Closure $end, string $status, array $events)
     $dispute = stripe()->issuing->disputes->create(['transaction' => $purchase->id, 'evidence' => ['reason' => 'not_received']]);
     expect($dispute)->amount->toBe(700)->status->toBe('unsubmitted')->and($dispute->evidence->reason)->toBe('not_received');
     expect(fn () => stripe()->issuing->disputes->submit($dispute->id))->toThrow(InvalidRequestException::class, 'the following evidence fields: product_type, product_description, expected_at');
-    stripe()->issuing->disputes->update($dispute->id, ['evidence' => ['not_received' => ['expected_at' => 1798761600, 'product_description' => 'A chair', 'product_type' => 'merchandise']]]);
+    stripe()->issuing->disputes->update($dispute->id, ['evidence' => ['reason' => 'not_received', 'not_received' => ['expected_at' => 1798761600, 'product_description' => 'A chair', 'product_type' => 'merchandise']]]);
 
     $end($this->fake->issuedDispute($dispute->id), $dispute->id);
 
@@ -550,7 +550,7 @@ it('decides a dispute by its explanation', function (string $explanation, string
 it('needs a financial account for a card once there is one', function () {
     treasuryCard(100);
     issued();
-})->throws(InvalidRequestException::class, 'financial_account');
+})->throws(InvalidRequestException::class, 'The financial account id must be specified.');
 
 it('makes a design for the cards that name none', function () {
     $made = fn () => stripe()->issuing->cards->retrieve(issued(['type' => 'physical', 'shipping' => ['name' => 'Jenny Rosen', 'service' => 'express', 'address' => CARDHOLDER_ADDRESS]]));

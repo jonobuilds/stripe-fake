@@ -58,6 +58,9 @@ final class Page
             throw StripeError::refusedValue('A list takes starting_after or ending_before, not both.');
         }
         foreach (['starting_after' => $after, 'ending_before' => $before] as $name => $id) {
+            if ($id === '') { // Checked in Stripe test mode on 2027-01-01.
+                throw StripeError::emptyParameter($name);
+            }
             if ($id !== null && ! isset($all[$id])) {
                 throw $missing($id, $name);
             }
@@ -82,13 +85,16 @@ final class Page
         ]);
     }
 
-    /** "Limit can range between 1 and 100." Stripe test mode uses the nearest of the two for anything else, checked on 2026-12-28. */
+    /** "Limit can range between 1 and 100." Stripe test mode uses the nearest of the two for anything else, checked on 2026-12-28. Nothing counts as no limit, checked on 2027-01-01. */
     private static function limit(Parameters $params, int $default = self::DEFAULT_LIMIT): int
     {
-        $limit = $params->string('limit') ?? (string) $default;
+        $limit = $params->string('limit') ?? '';
+        if ($limit === '') {
+            return $default;
+        }
 
-        return preg_match('/^-?[0-9]{1,9}$/', $limit) === 1
+        return preg_match('/^-?[0-9]+$/', $limit) === 1
             ? max(1, min(self::LARGEST_LIMIT, (int) $limit))
-            : throw StripeError::notAnInteger('limit');
+            : throw StripeError::notAnInteger('limit', $limit);
     }
 }

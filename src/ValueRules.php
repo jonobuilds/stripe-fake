@@ -37,6 +37,8 @@ final class ValueRules
     public static function ensure(string $name, string $value, array $beside, string $path): void
     {
         if (preg_match(self::ON_INTENTS, $path) !== 1) {
+            OtherValueRules::ensure($name, $value, $path);
+
             return;
         }
         if (isset(self::RANGES[$name]) && preg_match('/^-?\d{1,18}$/', $value) === 1) {

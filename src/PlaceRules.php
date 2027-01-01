@@ -68,9 +68,7 @@ final readonly class PlaceRules
     public static function ensure(array $address): void
     {
         $country = is_string($address['country'] ?? null) ? $address['country'] : '';
-        if (preg_match('/^[A-Z]{2}$/', $country) !== 1 || $country === 'ZZ') {
-            throw StripeError::refusedValue("The country '{$country}' is not one of the two-letter codes.", 'address[country]');
-        }
+        OtherValueRules::ensureCountry($country, 'address[country]');
         if ($country === 'JP') {
             throw StripeError::rule('The address of a location in JP goes in address_kana or address_kanji.');
         }
@@ -82,12 +80,12 @@ final readonly class PlaceRules
         });
         foreach ($needed as $name) {
             if (($address[$name] ?? '') === '') {
-                throw StripeError::rule("A location in {$country} needs address[{$name}].", null, 'parameter_missing');
+                throw StripeError::rule("Missing required address field for a Location in {$country}: address[{$name}].", null, 'parameter_missing');
             }
         }
         $state = is_string($address['state'] ?? null) ? trim($address['state']) : '';
         if (isset(self::STATES[$country]) && ! in_array(mb_strtolower($state), explode('|', mb_strtolower(self::STATES[$country])), true)) {
-            throw StripeError::refusedValue("'{$state}' is not a state or province of {$country}.", 'address[state]');
+            throw StripeError::refusedValue("Invalid {$country} state or province.", 'address[state]');
         }
         $code = is_string($address['postal_code'] ?? null) ? trim($address['postal_code']) : '';
         if ($code !== '' && ! self::canBePostalCode($country, $code)) {

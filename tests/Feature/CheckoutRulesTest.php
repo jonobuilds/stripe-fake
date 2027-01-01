@@ -88,7 +88,7 @@ it('refuses what newer API versions have in a Checkout Session, when it does not
     ['payment', 'branding_settings[icon][type]=url', 'A URL must be supplied when creating an icon of type `url`.'],
     ['payment', 'branding_settings[icon][type]=url&branding_settings[icon][url]=https://example.com/a.gif', 'The icon URL path must end with `.png`, `.jpg`, `.jpeg`, `.jfif`, `.pjpeg`, `.pjp`, or `.svg`.'],
     ['payment', 'branding_settings[button_color]=red', 'The button_color has to be a hex code with 6 digits, such as #ababab.'],
-    ['payment', 'branding_settings[font_family]=comic', 'branding_settings[font_family] cannot be comic.'],
+    ['payment', 'branding_settings[font_family]=comic', 'Invalid branding_settings[font_family]: must be one of be_vietnam_pro, bitter, chakra_petch, default, hahmlet, inconsolata, inter, lato, lora, m_plus_1_code, montserrat, noto_sans, noto_sans_jp, noto_serif, nunito, open_sans, pridi, pt_sans, pt_serif, raleway, roboto, roboto_slab, source_sans_pro, titillium_web, ubuntu_mono, or zen_maru_gothic'],
     ['payment', 'allowed_payment_method_types[0]=bancontact', '`payment_method_types` must include at least one payment method supported by the default currency `usd`.'],
     ['payment', 'payment_method_options[us_bank_account][target_date]=2020-01-01', 'payment_method_options[us_bank_account][target_date] has to be between 3 and 15 days from now.'],
     ['payment', 'payment_method_options[bacs_debit][mandate_options][reference_prefix]=DDICA', 'payment_method_options[bacs_debit][mandate_options][reference_prefix] takes capitals, digits, spaces and / _ - & . only, and does not start with DDIC or STRIPE.'],
