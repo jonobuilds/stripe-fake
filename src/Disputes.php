@@ -28,6 +28,9 @@ final readonly class Disputes implements Deadlines, Endpoints
     /** The network code that goes with the reasons of Stripe's test cards. */
     private const CODES = ['fraudulent' => '10.4', 'product_not_received' => '13.1'];
 
+    /** Stripe makes the dispute once a part of the payment was refunded. */
+    private const AFTER_A_REFUND = 'number 4000008400000795';
+
     private const REASONS = [
         'bank_cannot_process', 'check_returned', 'credit_not_processed', 'customer_initiated', 'debit_not_authorized', 'duplicate', 'fraudulent', 'general',
         'incorrect_account_details', 'insufficient_funds', 'noncompliant', 'product_not_received', 'product_unacceptable', 'subscription_canceled', 'unrecognized',
@@ -58,7 +61,8 @@ final readonly class Disputes implements Deadlines, Endpoints
     }
 
     /** What some of Stripe's test cards do by themselves once a payment with them has succeeded. */
-    public function follow(PaymentIntent $payment): void
+    /** @param  callable(): void  $refund  Gives all of the payment back. */
+    public function follow(PaymentIntent $payment, callable $refund): void
     {
         $charge = $payment->latestCharge;
         if ($charge?->assessment?->action === 'review' && ! $charge->hasFailed() && $payment->review === null) {
@@ -70,13 +74,15 @@ final readonly class Disputes implements Deadlines, Endpoints
             return;
         }
         $charge->isFollowed = true;
-        $this->events->afterwards(function () use ($charge): void {
+        $this->events->afterwards(function () use ($charge, $refund): void {
             if (PaymentTypes::isDebit($charge->type()) && TestBankAccounts::isDisputed($charge->testCard())) {
                 $this->open($charge, TestBankAccounts::disputedFor($charge->type()), false);
             }
             match ($charge->testCard()) {
-                'pm_card_createDispute' => $this->open($charge, 'fraudulent', false),
-                'pm_card_createDisputeProductNotReceived' => $this->open($charge, 'product_not_received', false),
+                // At Stripe, those with a number come some seconds after the others. Checked in Stripe test mode on 2027-01-01.
+                'pm_card_createDispute', 'number 4061219946393810', 'number 6026507838377928' => $this->open($charge, 'fraudulent', false),
+                'pm_card_createDisputeProductNotReceived', 'number 4054561192161907' => $this->open($charge, 'product_not_received', false),
+                'number 4000000001000050', 'number 4000000001000068' => $this->openRefunded($charge, $refund),
                 'pm_card_createDisputeInquiry' => $this->open($charge, 'fraudulent', true),
                 // Without the programmes for them, these cards make ordinary disputes. Checked in Stripe test mode on 2026-12-30, as were those below.
                 'pm_card_createAutoRepresentmentEligibleDispute', 'pm_card_createCe3BlockDispute', 'pm_card_createRapidDisputeResolutionDispute',
@@ -132,7 +138,7 @@ final readonly class Disputes implements Deadlines, Endpoints
             'charge' => $charge->id,
             'currency' => $charge->payment->currency,
             ...($isDebit ? [] : ['enhanced_eligibility_types' => $enhanced === null ? [] : [$enhanced]]),
-            'evidence' => ['enhanced_evidence' => $enhanced === null ? (object) [] : [$enhanced => self::enhancedEvidence($enhanced, $charge)], 'product_description' => $isInquiry || $isDebit ? null : $charge->description],
+            'evidence' => ['enhanced_evidence' => $enhanced === null ? (object) [] : [$enhanced => self::enhancedEvidence($enhanced, $charge)], 'product_description' => $isInquiry || $isDebit ? null : $charge->description] + ($isDebit ? [] : $this->known($charge)),
             'evidence_details' => [
                 'due_by' => $isDebit ? 0 : (intdiv(Clock::now(), 86400) + self::DAYS_TO_ANSWER + 1) * 86400 - 1,
                 'enhanced_eligibility' => $enhanced === null ? (object) [] : self::eligibility([$enhanced => self::enhancedEvidence($enhanced, $charge)]),
@@ -172,6 +178,54 @@ final readonly class Disputes implements Deadlines, Endpoints
         return $dispute;
     }
 
+    /**
+     * The bank takes back what the customer got already, or asks about it. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  callable(): void  $refund
+     */
+    private function openRefunded(Charge $charge, callable $refund): void
+    {
+        $refund();
+        $this->open($charge, 'fraudulent', $charge->testCard() === 'number 4000000001000068', amount: $charge->payment->amountReceived);
+    }
+
+    /**
+     * What Stripe knows about the payment already, and puts in the evidence by itself. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @return array<string, string|null>
+     */
+    private function known(Charge $charge): array
+    {
+        $payment = $charge->payment;
+        $customer = $this->payments->payerOf($payment);
+        $card = $this->payments->methodOf($payment)?->billingDetails;
+        $shipping = $charge->shipping ?? [];
+        $sentTo = is_array($shipping['address'] ?? null) ? $shipping['address'] : [];
+        $refunds = array_map(
+            fn (Refund $refund): string => 'This payment was refunded for '.ChargeLimits::written($refund->amount, $payment->currency).' on '.gmdate('Y d M H:i:s', $refund->created).' UTC.',
+            array_values(array_filter($charge->refunds(), fn (Refund $refund): bool => $refund->counts() && ! $refund->isRelease)),
+        );
+
+        return [
+            'billing_address' => self::address($card?->address() ?? []) ?? self::address($customer->address ?? []),
+            'customer_email_address' => $charge->receiptEmail ?? $card?->email() ?? $customer?->email,
+            'customer_name' => $card?->name() ?? $customer?->name,
+            'refund_refusal_explanation' => $refunds === [] ? null : implode(' ', $refunds),
+            'shipping_address' => self::address($sentTo),
+            'shipping_carrier' => is_string($shipping['carrier'] ?? null) ? $shipping['carrier'] : null,
+            'shipping_tracking_number' => is_string($shipping['tracking_number'] ?? null) ? $shipping['tracking_number'] : null,
+        ];
+    }
+
+    /** @param  array<array-key, mixed>  $address */
+    private static function address(array $address): ?string
+    {
+        $parts = fn (string ...$names): array => array_values(array_filter(array_map(fn (string $name): mixed => $address[$name] ?? null, $names), fn (mixed $part): bool => is_string($part) && $part !== ''));
+        $lines = [...$parts('line1', 'line2'), implode(', ', $parts('city', 'state', 'postal_code', 'country'))];
+
+        return implode("\n", array_filter($lines, fn (string $line): bool => $line !== '')) ?: null;
+    }
+
     /** @link https://docs.stripe.com/disputes/how-disputes-work#multiple-disputes Each is about a half. Checked in Stripe test mode on 2026-12-30. */
     private function openTwo(Charge $charge): void
     {
@@ -185,6 +239,7 @@ final readonly class Disputes implements Deadlines, Endpoints
     {
         return match (true) {
             $isInquiry => '10',
+            $brand === 'discover' => $reason === 'fraudulent' ? '7030' : null,
             $brand === 'mastercard' => $reason === 'fraudulent' ? '6341' : null,
             $reason === 'noncompliant' => 'C030',
             default => self::CODES[$reason] ?? null,
@@ -268,6 +323,11 @@ final readonly class Disputes implements Deadlines, Endpoints
     /** A refund of everything answers the question of a bank, a warning and a review. */
     public function wasRefunded(Charge $charge): void
     {
+        if ($charge->testCard() === self::AFTER_A_REFUND && $charge->amountRefunded() < $charge->payment->amountReceived && $this->ofCharge($charge) === null) {
+            $this->events->afterwards(function () use ($charge): void {
+                $this->open($charge, 'fraudulent', false);
+            });
+        }
         if ($charge->amountRefunded() < $charge->payment->amountReceived) {
             return;
         }

@@ -19,6 +19,9 @@ final readonly class ShippingRates implements Endpoints
 {
     private Resource $rates;
 
+    /** How long a delivery takes at most, by unit. */
+    private const MOST = ['hour' => 2400, 'day' => 100, 'business_day' => 72, 'week' => 14, 'month' => 3];
+
     public function __construct(private Library $library, Events $events)
     {
         $this->rates = new Resource(
@@ -175,11 +178,40 @@ final readonly class ShippingRates implements Endpoints
         if (is_int($fixed['amount'] ?? null) && $fixed['amount'] < 0) { // Checked in Stripe test mode on 2026-12-31.
             throw StripeError::refusedValue('Invalid non-negative integer', 'fixed_amount[amount]');
         }
+        self::ensureEstimate(is_array($given['delivery_estimate'] ?? null) ? $given['delivery_estimate'] : []);
         $own = [$currency => ['amount' => $fixed['amount'] ?? 0, 'tax_behavior' => $given['tax_behavior'] ?? 'unspecified']];
         $given['fixed_amount.currency_options'] = CurrencyOptions::added($fixed, $currency, $own, 'fixed_amount[currency_options]', 'amount');
         $given['fixed_amount'] = array_diff_key($fixed, ['currency_options' => 1]);
 
         return $given + ['active' => true, 'metadata' => [], 'tax_behavior' => 'unspecified', 'type' => 'fixed_amount'];
+    }
+
+    /**
+     * A delivery takes 100 days at most. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/api/shipping_rates/create#create_shipping_rate-delivery_estimate
+     *
+     * @param  array<array-key, mixed>  $estimate
+     */
+    private static function ensureEstimate(array $estimate): void
+    {
+        $days = [];
+        foreach (['minimum', 'maximum'] as $name) {
+            $one = is_array($estimate[$name] ?? null) ? $estimate[$name] : [];
+            $value = $one['value'] ?? null;
+            $unit = is_string($one['unit'] ?? null) ? $one['unit'] : '';
+            if (! is_int($value) || ! isset(self::MOST[$unit])) {
+                continue;
+            }
+            StripeError::ensureWithin($value, [1, 2400], "delivery_estimate[{$name}][value]");
+            if ($value > self::MOST[$unit]) {
+                throw StripeError::billingRule('The maximum estimated shipping time cannot be greater than 100 days (or equivalent in other units such as 2400 hours, 72 business days, 14 weeks, or 3 months).');
+            }
+            $days[$name] = [$unit, $value];
+        }
+        if (isset($days['minimum'], $days['maximum']) && $days['minimum'][0] === $days['maximum'][0] && $days['minimum'][1] > $days['maximum'][1]) {
+            throw StripeError::billingRule('`delivery_estimate.minimum` cannot be greater than `delivery_estimate.maximum`.', 'delivery_estimate');
+        }
     }
 
     /** @param  array<array-key, mixed>  $fixed */

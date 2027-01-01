@@ -245,14 +245,14 @@ final class StripeFake
         $subscriptions = new Subscriptions($vault, $catalogue, $billing, $paymentIntents, $setupIntents, $events, $planReader, $planChanges, $periods, $terms, $pauses, $discounts, $taxRates, $details, $library, $billAhead);
         $inside = new Inside;
         $taxAssociations = new TaxAssociations($library, $inside, $tax);
-        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $billing, $taxAssociations): void {
+        $events->afterPayment = function (PaymentIntent $payment) use ($disputes, $refunds, $billing, $taxAssociations): void {
             $taxAssociations->follow($payment);
-            $disputes->follow($payment);
+            $disputes->follow($payment, fn () => $refunds->giveAll($payment));
             $billing->attachedPaymentChanged($payment);
         };
         $events->afterRefund = $taxAssociations->followRefund(...);
         $basketReader = new BasketReader($library, $catalogue);
-        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts), $taxRates, $offers);
+        $checkout = new Checkout($library, $vault, $billing, $paymentIntents, $setupIntents, $subscriptions, $basketReader, $discounts, $shippingRates, $events, $inside, $accounts, new CheckoutDates($terms, $periods, $accounts, $details), $taxRates, $offers);
         $paymentLinks = new PaymentLinks($library, $events, $basketReader, $shippingRates, $checkout, $taxRates, $accounts);
         $renewals = new Renewals($vault, $periods, $billing, $paymentIntents, $setupIntents, $events, $discounts, $catalogue, new EarlyInvoices($vault, $catalogue, $billing, $planChanges, $discounts, $events));
         $schedules = new SubscriptionSchedules($library, $vault, $catalogue, $billing, $subscriptions, $renewals, $taxRates, $events, $pauses, new PhaseShares($accounts));

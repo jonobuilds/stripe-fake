@@ -197,7 +197,7 @@ final class Quotes implements Deadlines, Endpoints
             is_string($quote->map('transfer_data')['destination'] ?? null) ? $quote->map('transfer_data')['destination'] : null,
             is_int($quote->map('transfer_data')['amount'] ?? null) ? $quote->map('transfer_data')['amount'] : null,
         );
-        $invoice->issuer = ConnectTerms::issuer($invoice->terms->onBehalfOf);
+        $invoice->issuer = self::issuerOf($quote->values) ?? ConnectTerms::issuer($invoice->terms->onBehalfOf);
         $invoice->taxRates = $basket->rates;
         $invoice->discounts = $basket->discounts;
         $invoice->automaticTax = $basket->automaticTax;
@@ -239,7 +239,7 @@ final class Quotes implements Deadlines, Endpoints
         $subscription->description = is_string($data['description'] ?? null) ? $data['description'] : null;
         $subscription->metadata = is_array($data['metadata'] ?? null) ? $data['metadata'] : [];
         $subscription->shared = $this->shared($quote);
-        $subscription->issuer = ConnectTerms::issuer($subscription->shared->onBehalfOf);
+        $subscription->issuer = self::issuerOf($quote->values) ?? ConnectTerms::issuer($subscription->shared->onBehalfOf);
         $subscription->taxRates = $basket->rates;
         $subscription->automaticTax = $basket->automaticTax;
         $subscription->discounts = $basket->discounts;
@@ -350,6 +350,9 @@ final class Quotes implements Deadlines, Endpoints
         if (is_array($data) && is_numeric($data['effective_date'] ?? null)) {
             $given['subscription_data'] = ['effective_date' => (int) $data['effective_date']] + $data;
         }
+        if (is_array($data) && ($data['effective_date'] ?? null) === 'current_period_end') { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::billingRule('You can only set `effective_date` to `current_period_end` when updating a subscription.');
+        }
         $values = Input::merge($quote->values, array_diff_key($given, $lists));
         $days = is_array($values['invoice_settings']) ? $values['invoice_settings']['days_until_due'] ?? null : null;
         if ($values['collection_method'] === 'charge_automatically' && $days !== null) {
@@ -359,10 +362,11 @@ final class Quotes implements Deadlines, Endpoints
             throw StripeError::billingRule('collection_method=send_invoice needs invoice_settings[days_until_due].');
         }
         $this->ensureShares($values, $quote->account);
-        if (array_key_exists('on_behalf_of', $given)) {
+        $this->accounts->ensureIssuer(Tree::map($given, 'invoice_settings.issuer'), 'invoice_settings[issuer]');
+        if (array_key_exists('on_behalf_of', $given) && ! Tree::has($given, 'invoice_settings.issuer')) {
             $values['invoice_settings'] = ['issuer' => ConnectTerms::issuer(is_string($values['on_behalf_of'] ?? null) ? $values['on_behalf_of'] : null)] + (is_array($values['invoice_settings']) ? $values['invoice_settings'] : []);
         }
-        ConnectTerms::ensureOwesTax(ConnectTerms::issuer(is_string($values['on_behalf_of'] ?? null) ? $values['on_behalf_of'] : null), $basket->automaticTax);
+        ConnectTerms::ensureOwesTax(self::issuerOf($values) ?? ConnectTerms::issuer(is_string($values['on_behalf_of'] ?? null) ? $values['on_behalf_of'] : null), $basket->automaticTax);
         $quote->values = ['automatic_tax' => AutomaticTax::show($basket->automaticTax)] + $values + ['application_fee_amount' => null];
         $this->discounts->replace($this->baskets[$quote->id]->allDiscounts(), $basket->allDiscounts(), $this->now($quote)); // Checked in Stripe test mode on 2026-12-30.
         $this->baskets[$quote->id] = $basket;
@@ -540,5 +544,19 @@ final class Quotes implements Deadlines, Endpoints
             fn (Record $quote): array => [$quote->number('expires_at'), fn () => $this->move($quote, 'canceled', 'canceled')],
             array_filter($this->library->everywhere('quote'), fn (Record $quote): bool => in_array($quote->text('status'), ['draft', 'open'], true) && $quote->text('test_clock') === null),
         ));
+    }
+
+    /**
+     * The account whose name is on what comes from the quote, when the quote names one.
+     *
+     * @param  array<string, mixed>  $values
+     * @return array{type: string, account: string}|null
+     */
+    private static function issuerOf(array $values): ?array
+    {
+        $issuer = Tree::map($values, 'invoice_settings.issuer');
+        $account = $issuer['account'] ?? null;
+
+        return ($issuer['type'] ?? null) === 'account' && is_string($account) ? ['account' => $account, 'type' => 'account'] : null;
     }
 }

@@ -178,7 +178,7 @@ final class TestCards
         '4000000000000119' => 'pm_card_chargeDeclinedProcessingError',
     ];
 
-    /** @var array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string}}>|null */
+    /** @var array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string, secure?: 'attempted'|'frictionless', declines?: string, charge?: string}}>|null */
     private static ?array $more = null;
 
     private const DECLINE = [
@@ -199,6 +199,7 @@ final class TestCards
         'pm_card_chargeDeclinedLostCard' => 'pm_card_visa_chargeDeclinedLostCard',
         'pm_card_chargeDeclinedStolenCard' => 'pm_card_visa_chargeDeclinedStolenCard',
         'pm_card_chargeDeclinedVelocityLimitExceeded' => 'pm_card_visa_chargeDeclinedVelocityLimitExceeded',
+        'pm_card_visa_chargeCustomerFail' => self::DECLINE_WHEN_ATTACHED,
         'pm_card_visa_chargeDeclinedExpiredCard' => 'pm_card_chargeDeclinedExpiredCard',
         'pm_card_visa_chargeDeclinedFraudulent' => 'pm_card_chargeDeclinedFraudulent',
         'pm_card_visa_chargeDeclinedIncorrectCvc' => 'pm_card_chargeDeclinedIncorrectCvc',
@@ -290,6 +291,7 @@ final class TestCards
             default => match (true) {
                 self::asks($name) => new PlannedOutcome(Outcome::RequiresAction),
                 $takesMoney && self::rule($name) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
+                $takesMoney && self::declineCharge($name) !== null => new PlannedOutcome(Outcome::Declines, self::declineCharge($name)),
                 self::decline($name) === null => new PlannedOutcome(Outcome::Succeeds),
                 default => new PlannedOutcome(Outcome::Declines, self::decline($name)),
             },
@@ -318,11 +320,11 @@ final class TestCards
         return self::CARDS[$name === 'pm_card_us' ? 'pm_card_visa' : $name] ?? self::ONLY_PRESENTED[$name];
     }
 
-    /** @return array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string}}> See the file. */
+    /** @return array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string, secure?: 'attempted'|'frictionless', declines?: string, charge?: string}}> See the file. */
     private static function more(): array
     {
         if (self::$more === null) {
-            /** @var array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string}}> $read */
+            /** @var array<string, array{0: string|null, 1: string, 2: string, 3: string, 4?: array{fails?: array<string, string>, risk?: string, rule?: string, asks?: string|null, networks?: list<string>, is3ds?: bool, last4?: string, secure?: 'attempted'|'frictionless', declines?: string, charge?: string}}> $read */
             $read = require __DIR__.'/test-cards.php';
             self::$more = $read;
         }
@@ -423,7 +425,7 @@ final class TestCards
         return self::declineAfterwards($name) ?? match (true) {
             self::rule($name) !== null => 'fraudulent',
             $name === self::DECLINE_WHEN_ATTACHED => 'generic_decline',
-            default => self::decline($name),
+            default => self::declineCharge($name) ?? self::decline($name),
         };
     }
 
@@ -468,10 +470,22 @@ final class TestCards
         return $card->type() === PaymentTypes::CARD && in_array(self::details($card->testCard)[0], ['mastercard', 'visa'], true);
     }
 
+    /** The code with which its payments are declined, although it can be saved, or null. */
+    private static function declineCharge(string $name): ?string
+    {
+        return self::more()[$name][4]['charge'] ?? null;
+    }
+
+    /** What 3D Secure says about it without asking the customer, or null when nobody asks. */
+    public static function securedAs(string $name): ?string
+    {
+        return self::more()[$name][4]['secure'] ?? null;
+    }
+
     /** The code with which a card is always declined, or null. */
     public static function decline(string $name): ?string
     {
-        return self::DECLINE[$name] ?? null;
+        return self::DECLINE[$name] ?? self::more()[$name][4]['declines'] ?? null;
     }
 
     /**
@@ -490,6 +504,7 @@ final class TestCards
             self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($card->isSetUp() && $isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             default => match (true) {
                 self::rule($card->testCard) !== null => new PlannedOutcome(Outcome::Declines, 'fraudulent'),
+                self::declineCharge($card->testCard) !== null => new PlannedOutcome(Outcome::Declines, self::declineCharge($card->testCard)),
                 self::asks($card->testCard) && $card->isSetUp() && $isOffSession && ! self::isIndian($card->testCard) => self::declineAfterwards($card->testCard) === null ? new PlannedOutcome(Outcome::Succeeds) : new PlannedOutcome(Outcome::Declines, self::declineAfterwards($card->testCard)),
                 self::asks($card->testCard) => new PlannedOutcome(Outcome::RequiresAction),
                 default => self::ordinary($card),

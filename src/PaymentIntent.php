@@ -366,8 +366,12 @@ final class PaymentIntent
      */
     public function lastError(ApiVersion $version): ?array
     {
-        return $this->lastPaymentError === null || $this->refused === null ? $this->lastPaymentError
-            : $this->lastPaymentError + $this->refused($version) + ['payment_method_type' => $this->isLegacyDebit ? PaymentTypes::LEGACY_DEBIT : $this->refused->type()];
+        if ($this->lastPaymentError === null) {
+            return null;
+        }
+
+        return StripeError::explained($this->lastPaymentError) + ($this->refused === null ? []
+            : $this->refused($version) + ['payment_method_type' => $this->isLegacyDebit ? PaymentTypes::LEGACY_DEBIT : $this->refused->type()]);
     }
 
     /** @return array{payment_method?: array<string, mixed>, source?: array<string, mixed>} */

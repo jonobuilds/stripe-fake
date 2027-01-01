@@ -75,15 +75,29 @@ final class StripeError extends Exception
     }
 
     /**
-     * With the address of the request in the Dashboard. An answer that is repeated for the same idempotency key keeps the first one.
+     * With the address of the request in the Dashboard, and below /v1 with that of its code in the documentation. An answer that is repeated
+     * for the same idempotency key keeps the first one.
      *
-     * Checked in Stripe test mode on 2026-12-30.
+     * Checked in Stripe test mode on 2026-12-30 and 2027-01-01.
      */
     public function loggedAs(string $request, string $account, bool $isBelowV2): self
     {
         $logs = "https://dashboard.stripe.com/{$account}/test/".($isBelowV2 ? 'logs/' : 'workbench/logs?object=');
 
-        return new self($this->status, $this->error + ['request_log_url' => $logs.$request], $this->storage, $this->headers);
+        return new self($this->status, ($isBelowV2 ? $this->error : self::explained($this->error)) + ['request_log_url' => $logs.$request], $this->storage, $this->headers);
+    }
+
+    /**
+     * With the page about its code in Stripe's documentation, which an error has wherever it is shown.
+     *
+     * @template TKey of array-key
+     *
+     * @param  array<TKey, mixed>  $error
+     * @return array<TKey|string, mixed>
+     */
+    public static function explained(array $error): array
+    {
+        return $error + (is_string($error['code'] ?? null) ? ['doc_url' => 'https://stripe.com/docs/error-codes/'.str_replace('_', '-', $error['code'])] : []);
     }
 
     /**
@@ -288,7 +302,7 @@ final class StripeError extends Exception
      */
     public static function noSuch(int $status, string $kind, string $id, ?string $param): self
     {
-        return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest($status, 'resource_missing', "No such {$kind}: '{$id}'", $param)->stored(ErrorStorage::Undocumented);
     }
 
     /** Checked in Stripe test mode on 2026-12-30. */
@@ -344,7 +358,7 @@ final class StripeError extends Exception
      */
     public static function noSuchPaymentIntent(string $id): self
     {
-        return self::invalidRequest(404, 'resource_missing', "No such payment_intent: '{$id}'.", 'intent')->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest(404, 'resource_missing', "No such payment_intent: '{$id}'", 'intent')->stored(ErrorStorage::Undocumented);
     }
 
     /** @link https://docs.stripe.com/error-codes#resource-missing */
@@ -357,7 +371,7 @@ final class StripeError extends Exception
     /** Named by starting_after or ending_before. @link https://docs.stripe.com/error-codes#resource-missing */
     public static function noSuchCardInList(string $id, string $param): self
     {
-        return self::invalidRequest(400, 'resource_missing', "No such PaymentMethod: '{$id}'.", $param);
+        return self::invalidRequest(400, 'resource_missing', "No such PaymentMethod: '{$id}'", $param);
     }
 
     /**
@@ -367,7 +381,7 @@ final class StripeError extends Exception
      */
     public static function noSuchCustomer(string $id, int $status = 404, string $param = 'id'): self
     {
-        return self::invalidRequest($status, 'resource_missing', "No such customer: '{$id}'.", $param)->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest($status, 'resource_missing', "No such customer: '{$id}'", $param)->stored(ErrorStorage::Undocumented);
     }
 
     /** The ID of an account below /v2 where the ID of a customer belongs. Checked in Stripe test mode on 2026-12-30, like the next two. */
@@ -389,7 +403,7 @@ final class StripeError extends Exception
     /** @link https://docs.stripe.com/error-codes#resource-missing */
     public static function noSuchSetupIntent(string $id): self
     {
-        return self::invalidRequest(404, 'resource_missing', "No such setupintent: '{$id}'.", 'intent')->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest(404, 'resource_missing', "No such setupintent: '{$id}'", 'intent')->stored(ErrorStorage::Undocumented);
     }
 
     /**
@@ -703,6 +717,25 @@ final class StripeError extends Exception
         return self::invalidRequest(400, 'parameter_invalid_integer', "{$name} takes {$least} to {$most}.", $name);
     }
 
+    /**
+     * For a number with a least and a most. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array{int, int}  $range
+     */
+    public static function ensureWithin(int $value, array $range, string $name): void
+    {
+        [$least, $most] = $range;
+        if ($value < 0 && $least === 0) {
+            throw self::refusedValue('Invalid non-negative integer', $name);
+        }
+        if ($value < $least) {
+            throw self::refusedValue("This value must be greater than or equal to {$least}.", $name, 'parameter_invalid_integer');
+        }
+        if ($value > $most) {
+            throw self::refusedValue('This value must be less than or equal to '.number_format($most)." (it currently is '{$value}').", $name, 'parameter_invalid_integer');
+        }
+    }
+
     /** What Stripe says about a payment of 0. Checked in Stripe test mode on 2026-12-29. */
     public static function nothingToPay(): self
     {
@@ -760,6 +793,12 @@ final class StripeError extends Exception
     public static function missingOwner(string $type): self
     {
         return self::invalidRequest(400, 'parameter_missing', "Saving a payment method of type {$type} needs its billing_details[name] and billing_details[email].");
+    }
+
+    /** Only when a request says that it has no Stripe.js. Checked in Stripe test mode on 2027-01-01. */
+    public static function neitherPageNorSdk(string $type): self
+    {
+        return self::refusedValue("A PaymentIntent using type `{$type}` must be confirmed with either `return_url` set to the desired URL or `use_stripe_sdk` set to true (if using Stripe.js or the mobile SDKs). Please try confirming again in one of these two ways.", code: 'parameter_missing');
     }
 
     /**
@@ -874,13 +913,13 @@ final class StripeError extends Exception
      */
     public static function noSuchRefundTarget(string $kind, string $id): self
     {
-        return self::invalidRequest(404, 'resource_missing', "No such {$kind}: '{$id}'.", 'id')->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest(404, 'resource_missing', "No such {$kind}: '{$id}'", 'id')->stored(ErrorStorage::Undocumented);
     }
 
     /** @link https://docs.stripe.com/error-codes#resource-missing */
     public static function noSuchRefund(string $id): self
     {
-        return self::invalidRequest(404, 'resource_missing', "No such refund: '{$id}'.", 'refund')->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest(404, 'resource_missing', "No such refund: '{$id}'", 'refund')->stored(ErrorStorage::Undocumented);
     }
 
     /** @link https://docs.stripe.com/api/idempotent_requests Parameters must match the original request. */
@@ -899,7 +938,7 @@ final class StripeError extends Exception
      */
     public static function emptyParameter(string $name): self
     {
-        return self::invalidRequest(400, 'parameter_invalid_empty', "{$name} cannot be empty.", $name);
+        return self::invalidRequest(400, 'parameter_invalid_empty', "You passed an empty string for '{$name}'. We assume empty values are an attempt to unset a parameter; however '{$name}' cannot be unset. You should remove '{$name}' from your request or supply a non-empty value.", $name);
     }
 
     /**
@@ -1226,7 +1265,7 @@ final class StripeError extends Exception
     /** Stripe test mode names neither a code nor a param, checked on 2026-12-28. */
     public static function noSuchSubscriptionItem(string $id): self
     {
-        return self::invalidRequest(404, null, "No such subscription item: '{$id}'.")->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest(404, null, "No such subscription item: '{$id}'")->stored(ErrorStorage::Undocumented);
     }
 
     /** @link https://docs.stripe.com/error-codes#resource-missing */
@@ -1326,7 +1365,7 @@ final class StripeError extends Exception
     /** Named by a parameter it is a 400, and in the path a 404. */
     private static function missing(string $kind, string $id, ?string $param, string $paramInPath): self
     {
-        return self::invalidRequest($param === null ? 404 : 400, 'resource_missing', "No such {$kind}: '{$id}'.", $param ?? $paramInPath)->stored(ErrorStorage::Undocumented);
+        return self::invalidRequest($param === null ? 404 : 400, 'resource_missing', "No such {$kind}: '{$id}'", $param ?? $paramInPath)->stored(ErrorStorage::Undocumented);
     }
 
     /** Stripe documents that the request fails, but not exactly how. The message says so wherever it appears. */

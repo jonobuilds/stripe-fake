@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake\Pages;
 
 use JonoBuilds\StripeFake\Library;
+use JonoBuilds\StripeFake\StripeError;
 
 /**
  * What Stripe shows to a page, which has a publishable key only. It is less than a server gets, and some errors say something else.
@@ -61,7 +62,7 @@ final class ForBrowser
         $error = $shown[$problem] ?? null;
         if (is_array($error)) {
             $refused ??= $error['payment_method'] ?? null;
-            $shown[$problem] = self::explained(array_diff_key($error, ['payment_method' => 1])); // A page sees less of it.
+            $shown[$problem] = StripeError::explained(array_diff_key($error, ['payment_method' => 1])); // A page sees less of it.
             if (is_array($refused)) {
                 $shown[$problem] += ['payment_method' => self::method(Library::named($refused)) + ['shared_payment_granted_token' => null]] + ($problem === 'last_payment_error' ? ['payment_method_type' => $refused['type'] ?? null] : []);
             }
@@ -100,16 +101,7 @@ final class ForBrowser
             $error['message'] = $message;
         }
 
-        return self::explained($error) + ($code === 'card_declined' || $lacksMethod ? ['shouldRetry' => false] : []);
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $error
-     * @return array<array-key, mixed>
-     */
-    private static function explained(array $error): array
-    {
-        return $error + (is_string($error['code'] ?? null) ? ['doc_url' => 'https://stripe.com/docs/error-codes/'.str_replace('_', '-', $error['code'])] : []);
+        return StripeError::explained($error) + ($code === 'card_declined' || $lacksMethod ? ['shouldRetry' => false] : []);
     }
 
     /**

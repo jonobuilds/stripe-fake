@@ -134,7 +134,7 @@ final class Checkout implements Deadlines, Endpoints
         $this->sharedRevenue($given['subscription_data'] ?? null, $request->account());
         $billing = BillingMode::read(Parameters::inside($request, 'subscription_data'), $version); // Refuses what the fake cannot do.
         $plan = Library::named(is_array($given['subscription_data'] ?? null) ? $given['subscription_data'] : []);
-        $this->dates->ensureFit($plan, $known);
+        $this->dates->ensureFit($plan, $known, $request->account());
         $basket = $this->basket($given, $lines, $request, $known);
         $this->dates->ensurePossible($basket, $plan, $known?->now() ?? Clock::now());
         CheckoutDates::ensureFitsDiscounts($basket->discounts, $plan);
@@ -156,6 +156,12 @@ final class Checkout implements Deadlines, Endpoints
             $cart->methods = $mode === 'payment' && $cart->basket->total() > 0 ? $cart->methods->forAmount($cart->basket->total(), $cart->basket->currency()) : $cart->methods;
             if ($terms->amount !== null && $terms->amount > $cart->basket->total()) {
                 throw StripeError::rule('The transfer_data[amount] of a Checkout Session cannot be more than its total.'); // Checked in Stripe test mode on 2026-12-29.
+            }
+        }
+        if (! isset($own['payment_link'])) { // A link was checked when it was made.
+            $this->rules($request->account())->ensureSession($given, is_string($mode) ? $mode : '', $mode === 'setup' ? null : $basket->currency(), $known);
+            if ($mode === 'payment') {
+                $cart->methods->types->ensurePayTo($cart->basket->total(), is_string($usage = $cart->data('payment_intent_data')['setup_future_usage'] ?? null) ? $usage : null);
             }
         }
         $behalf = $cart->data('setup_intent_data')['on_behalf_of'] ?? null;
@@ -187,6 +193,11 @@ final class Checkout implements Deadlines, Endpoints
         $this->events->thin('checkout.session.created', $session);
 
         return $session;
+    }
+
+    public function rules(?string $account): CheckoutRules
+    {
+        return new CheckoutRules($this->library, $this->accounts, $account, fn (string $price): ?bool => $this->reader->isRecurring($price, $account));
     }
 
     /** @link https://docs.stripe.com/connect/subscriptions */

@@ -126,7 +126,9 @@ final class Input
             // An update takes it for any text, whatever the specification says. Checked in Stripe test mode on 2026-12-28.
             $isUpdate = $type[0] === 's' && preg_match('#^/v1/([a-z_/]+|accounts/[^/]+/persons)/[^/]+$#', $request->path) === 1;
 
-            return $isUpdate || str_contains(explode(':', $type)[0], '?') ? null : throw StripeError::emptyParameter($name);
+            $isCleared = $isUpdate || ($request->path === '/v1/subscription_schedules' && str_ends_with($name, '[default_payment_method]')); // The card of a schedule too. Checked in Stripe test mode on 2027-01-01.
+
+            return $isCleared || str_contains(explode(':', $type)[0], '?') ? null : throw StripeError::emptyParameter($name);
         }
 
         return match ($type[0]) {

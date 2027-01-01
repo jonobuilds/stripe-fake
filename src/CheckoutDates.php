@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace JonoBuilds\StripeFake;
 
 use JonoBuilds\StripeFake\Exceptions\StripeFakeException;
-use JonoBuilds\StripeFake\Exceptions\UnsupportedRequest;
 
 /**
  * The day on which a subscription from Checkout is billed, and what the customer pays until then.
@@ -25,7 +24,7 @@ final readonly class CheckoutDates
     /** In days. The first counts for trial_end only: trial_period_days can be 1. */
     private const TRIAL = [2, 730];
 
-    public function __construct(private SubscriptionTerms $terms, private Periods $periods, private Accounts $accounts) {}
+    public function __construct(private SubscriptionTerms $terms, private Periods $periods, private Accounts $accounts, private InvoiceDetails $details) {}
 
     /** @param  array<string, mixed>  $data  The subscription_data of the session. */
     public static function areGiven(array $data): bool
@@ -48,7 +47,7 @@ final readonly class CheckoutDates
      *
      * @param  array<string, mixed>  $data
      */
-    public function ensureFit(array $data, ?Customer $customer): void
+    public function ensureFit(array $data, ?Customer $customer, ?string $account): void
     {
         if (isset($data['proration_behavior']) && ! self::areGiven($data)) {
             throw StripeError::refusedValue('proration_behavior needs billing_cycle_anchor or billing_cycle_anchor_config.', 'subscription_data[proration_behavior]');
@@ -64,11 +63,8 @@ final readonly class CheckoutDates
             }
         }
         $this->ensureTrialFits($data, $customer);
-        $issuer = self::issuer($data);
-        if ($issuer['type'] === 'account') {
-            $param = 'subscription_data[invoice_settings][issuer][account]';
-            $this->accounts->ensureExists($issuer['account'] ?? throw StripeError::refusedValue('An issuer with type=account needs the account.', $param), 'account', $param);
-        }
+        $this->invoiceSettings($data, ['account_tax_ids' => null, 'custom_fields' => null, 'description' => null, 'footer' => null], $account); // Refuses what an invoice cannot say.
+        $this->accounts->ensureIssuer(Tree::map($data, 'invoice_settings.issuer'), 'subscription_data[invoice_settings][issuer]');
     }
 
     /**
@@ -171,6 +167,7 @@ final readonly class CheckoutDates
     public function begin(Subscription $subscription, array $data, ApiVersion $version): void
     {
         $subscription->issuer = self::issuer($data);
+        $subscription->invoiceSettings = $this->invoiceSettings($data, $subscription->invoiceSettings, $subscription->account);
         $subscription->isFromPage = ! $version->isBefore(ApiVersion::March2025);
         if (! self::areGiven($data)) {
             return;
@@ -180,6 +177,18 @@ final readonly class CheckoutDates
         }
         $this->terms->begin($subscription, self::parameters($data));
         $subscription->anchorConfig = null; // Stripe does not show it on a subscription from Checkout.
+    }
+
+    /**
+     * What the invoices of the subscription will say. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array{account_tax_ids: list<string>|null, custom_fields: list<array{name: string, value: string}>|null, description: string|null, footer: string|null}  $before
+     * @return array{account_tax_ids: list<string>|null, custom_fields: list<array{name: string, value: string}>|null, description: string|null, footer: string|null}
+     */
+    public function invoiceSettings(array $data, array $before, ?string $account): array
+    {
+        return $this->details->settings(self::parameters($data)->nested('invoice_settings', ['account_tax_ids', 'custom_fields', 'description', 'footer', 'issuer']), $before, $account);
     }
 
     /** @param  array<string, mixed>  $data */
@@ -208,9 +217,6 @@ final readonly class CheckoutDates
     public static function issuer(array $data): array
     {
         $settings = is_array($data['invoice_settings'] ?? null) ? $data['invoice_settings'] : [];
-        foreach (array_keys(array_diff_key($settings, ['issuer' => 1])) as $name) {
-            throw UnsupportedRequest::detail('POST', self::PATH, "the subscription_data[invoice_settings][{$name}] parameter");
-        }
         if (! is_array($settings['issuer'] ?? null)) {
             return ConnectTerms::issuer(is_string($data['on_behalf_of'] ?? null) ? $data['on_behalf_of'] : null);
         }

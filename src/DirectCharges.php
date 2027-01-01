@@ -62,7 +62,7 @@ final readonly class DirectCharges implements Endpoints
         }
         $destination = is_array($given['transfer_data'] ?? null) ? $given['transfer_data']['destination'] ?? null : null;
         if (is_string($destination) && $this->library->record('account', $destination, null) === null) {
-            throw StripeError::rule("No such destination: '{$destination}'.", 'destination', 'resource_missing');
+            throw StripeError::rule("No such destination: '{$destination}'", 'destination', 'resource_missing');
         }
         if ($customer !== null && $this->vault->customer($customer, $request->account())?->isDeleted !== false) {
             throw StripeError::noSuchCustomer($customer, 400, 'customer');
@@ -104,7 +104,7 @@ final readonly class DirectCharges implements Endpoints
         }
 
         return TestCards::fromToken($source) !== null ? StripeError::directChargesEnded(self::INSTEAD) : $this->paymentMethod($source, $request)
-            ?? StripeError::rule("No such token: '{$source}'.", 'source', 'resource_missing');
+            ?? StripeError::rule("No such token: '{$source}'", 'source', 'resource_missing');
     }
 
     private function ofCustomer(string $source, RecordedRequest $request): StripeError

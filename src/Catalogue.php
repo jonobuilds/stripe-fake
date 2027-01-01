@@ -179,7 +179,7 @@ final class Catalogue
         }
         $custom = $this->custom($params, $currency);
         if ($tiers === [] && $amount === null && $custom === null) {
-            throw StripeError::refusedValue('A price needs a unit_amount or a unit_amount_decimal.', $params->has('billing_scheme') ? 'amount' : null);
+            throw StripeError::refusedValue('Prices require an `unit_amount` or `unit_amount_decimal` parameter to be set.', $params->has('billing_scheme') ? 'amount' : null);
         }
         if ($tiers !== [] && $amount !== null) {
             throw StripeError::refusedValue('A price with the billing_scheme tiered takes its amounts from the tiers.', 'amount');

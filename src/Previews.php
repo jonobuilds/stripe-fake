@@ -117,6 +117,9 @@ final readonly class Previews implements Endpoints
         if ($params->has('invoice_items') && ($isRecurring || $details->boolean("{$prefix}cancel_now"))) {
             throw $isRecurring ? self::recursOnly() : StripeError::billingRule('A preview of a subscription that ends now takes no invoice_items.');
         }
+        if ($customer === null && array_filter(['invoice_items', 'schedule', 'schedule_details', 'subscription', 'subscription_details', "{$prefix}items"], $params->has(...)) === []) {
+            throw StripeError::billingRule('A preview needs a customer, a subscription, a schedule, invoice_items or the items of a new subscription.');
+        }
         $schedule = $this->schedule($params, $prefix, $request->account());
         if ($schedule !== null && $customer !== null && $schedule->text('customer') !== $customer->id) {
             throw StripeError::billingRule("The schedule {$schedule->id} belongs to another customer.");
@@ -131,8 +134,8 @@ final readonly class Previews implements Endpoints
         if ($isOver && ! $isWithout) {
             throw StripeError::nothingUpcoming();
         }
-        if ($schedule === null && $subscription === null && $customer !== null && ! $params->has('schedule_details') && ! $details->has("{$prefix}items")) {
-            $subscription = array_values($this->billing->running($customer->id))[0] ?? null;
+        if ($schedule === null && $subscription === null && ($customer !== null || $params->has('invoice_items')) && ! $params->has('schedule_details') && ! $details->has("{$prefix}items")) {
+            $subscription = $customer === null ? null : array_values($this->billing->running($customer->id))[0] ?? null;
             $isWithout = $subscription === null;
         }
         if ($subscription !== null && $details->has("{$prefix}billing_mode")) {
@@ -153,7 +156,7 @@ final readonly class Previews implements Endpoints
         }
         $owner = $subscription->customer ?? $schedule?->text('customer');
         $customer ??= $owner === null ? null : $this->vault->customer($owner, $request->account());
-        $customer = $this->described($customer, $params, $request->account()) ?? throw StripeError::missingInvoiceCustomer();
+        $customer = $this->described($customer, $params, $request->account()) ?? new Customer($request->account()); // It needs none. Checked in Stripe test mode on 2027-01-01.
         [$planned, $proration] = $params->has('schedule_details') && ! $isOver ? $this->schedules->planned($schedule, $customer, $request, $version) : [null, ''];
         $schedule = $planned ?? $schedule;
         $changes = $planned === null || $subscription === null ? $details : $this->ofPhase($subscription, $this->schedules->changesNow($planned, $subscription, $proration));
@@ -186,6 +189,9 @@ final readonly class Previews implements Endpoints
     private static function ensureAlone(Parameters $details, string $prefix): void
     {
         foreach (self::ALONE as $name) {
+            if ($name === 'cancel_now' && $prefix === '' && $details->has('items') && $details->has($name)) { // Even cancel_now=false. Checked in Stripe test mode on 2027-01-01.
+                throw StripeError::refusedValue('You may only specify one of these parameters: cancel_now, items.', $details->name($name));
+            }
             if (! $details->has($prefix.$name) || ($name === 'cancel_now' && ! $details->boolean($prefix.$name))) {
                 continue;
             }
@@ -194,7 +200,7 @@ final readonly class Previews implements Endpoints
                     $names = [$name, $other];
                     sort($names);
 
-                    throw StripeError::refusedValue("A preview takes {$names[0]} or {$names[1]}, not both.", $details->name($prefix.$names[0]));
+                    throw StripeError::refusedValue("You may only specify one of these parameters: {$names[0]}, {$names[1]}.", $details->name($prefix.$names[0]));
                 }
             }
         }

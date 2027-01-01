@@ -70,7 +70,7 @@ final readonly class MethodConfigurations
         }
         $excluded = $params->isEmpty(self::EXCLUDED) ? [] : $params->strings(self::EXCLUDED);
         foreach ($excluded as $place => $type) {
-            if ($type === RedirectMethods::LINK || ! in_array($type, PaymentTypes::known(), true) || PaymentTypes::isPresent($type)) {
+            if ($type !== 'giropay' && ($type === RedirectMethods::LINK || ! in_array($type, PaymentTypes::known(), true) || PaymentTypes::isPresent($type))) { // Giropay has ended, but can still be named. Checked in Stripe test mode on 2027-01-01.
                 throw StripeError::refusedValue("There is no payment method type '{$type}' to leave out.", self::EXCLUDED."[{$place}]");
             }
         }

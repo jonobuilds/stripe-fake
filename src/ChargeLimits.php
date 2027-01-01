@@ -182,6 +182,18 @@ final class ChargeLimits
         return ($amount < 0 ? '-' : '').str_replace('#', number_format(abs($amount) / 10 ** $places, $places), self::WRITTEN[$currency] ?? '#');
     }
 
+    /** The same for what one unit costs, which can be less than the smallest coin. Checked in Stripe test mode on 2027-01-01, with "$0.005". */
+    public static function writtenExactly(string $amount, string $currency): string
+    {
+        $places = self::places($currency);
+        $sign = self::WRITTEN[$currency] ?? '#';
+        $value = (float) $amount / 10 ** $places;
+        [$whole, $rest] = [...explode('.', number_format($value, max($places, 14 - strlen((string) (int) $value)))), ''];
+        $rest = str_pad(rtrim($rest, '0'), $places, '0');
+
+        return str_replace('#', $whole.($rest === '' ? '' : ".{$rest}"), $sign === '#' ? '# '.strtoupper($currency) : $sign);
+    }
+
     /** How many digits come after the point. */
     public static function places(string $currency): int
     {

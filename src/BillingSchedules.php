@@ -83,7 +83,7 @@ final readonly class BillingSchedules
             return ['computed_timestamp' => $time, 'duration' => null, 'timestamp' => $time, 'type' => 'timestamp'];
         }
         if (! $until->has('duration')) {
-            throw StripeError::billingRule('type=duration needs a duration.');
+            throw StripeError::billingRule('You must set `bill_until[duration]` when specifying `bill_until[type]=duration`.');
         }
         $duration = $until->nested('duration', ['interval', 'interval_count']);
         $duration->required('interval');

@@ -157,10 +157,15 @@ final readonly class Signals implements Endpoints
         // Stripe ignores the ID of an activity that it does not know, and prefers one that it knows to the data of another.
         $known = is_string($activity['account_activity'] ?? null) ? $this->library->record(self::ACTIVITY, $activity['account_activity'], $request->account()) : null;
         $this->ensureEnough($about, $wanted, $known ?? Tree::map($activity, 'data'));
+        $data = Tree::map($activity, 'data');
+        $type = is_string($data['type'] ?? null) ? $data['type'] : '';
+        if ($known === null && $data !== [] && ! isset($data[$type])) { // Checked in Stripe test mode on 2027-01-01.
+            $field = "account_activity_details.data.{$type}";
+            throw StripeError::invalidFields([$field => "{$field} must be provided when type is {$field}."]);
+        }
         $evaluation = $this->add(self::EVALUATION, 'acctevl', $request->account(), [
             'account_details' => self::about($given), 'account_activity_details' => null, 'requested_signals' => $wanted, 'pending_signals' => $wanted, 'evaluated_signals' => null,
         ]);
-        $data = Tree::map($activity, 'data');
         $known ??= $data === [] ? null : $this->report(['account_details' => $about, 'account_evaluation' => $evaluation->id] + $data, $request);
         if ($known !== null) {
             $evaluation->values = ['account_activity_details' => ['account_activity' => $known->id]] + $evaluation->values;

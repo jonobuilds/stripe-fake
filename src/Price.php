@@ -31,6 +31,9 @@ final class Price
     /** Only a plan has one. */
     public ?int $trialDays = null;
 
+    /** Made for the phase of a schedule. It is not active, and the subscription still gets it. Checked in Stripe test mode on 2027-01-01. */
+    public bool $isOfSchedule = false;
+
     /** How usage adds up: sum, count, max, or one of the last values. */
     public string $counts = 'sum';
 
@@ -234,14 +237,22 @@ final class Price
         $parts = [];
         foreach ($this->used($quantity) as $number => $units) {
             $tier = $this->tiers[$number];
-            $name = 'tier '.($number + 1);
-            $parts[] = new PricePart($units, $tier->unit ?? '0', $this->times($tier->unit ?? '0', $units), $name);
+            $parts[] = new PricePart($units, $tier->unit ?? '0', $this->times($tier->unit ?? '0', $units), $number + 1);
             if ($tier->flat !== null) {
-                $parts[] = new PricePart(0, null, $tier->flat, "{$name}, flat amount");
+                $parts[] = new PricePart(0, null, $tier->flat, $number + 1);
             }
         }
 
         return $parts === [] ? [new PricePart($quantity, $this->unit(), $this->times($this->unit(), $this->packages($quantity)))] : $parts;
+    }
+
+    /** What a line of an invoice says about the price, such as "at $20.00 / month". */
+    public function written(PricePart $part): string
+    {
+        ['interval' => $interval, 'interval_count' => $count] = $this->recurring ?? throw new LogicException('A one-time price has no period.');
+
+        return ($part->tier === null ? 'at ' : "Tier {$part->tier} at ").ChargeLimits::writtenExactly($part->unit ?? (string) $part->amount, $this->currency)
+            .($this->transform === null ? '' : " per {$this->transform['divide_by']} units").' / '.($count === 1 ? $interval : "every {$count} {$interval}s");
     }
 
     /** What one unit costs, which is that of the first tier before anything is used. */

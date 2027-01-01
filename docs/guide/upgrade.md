@@ -4,7 +4,7 @@ description: Update your tests from stripe-fake 0.16 to 0.17, with the changes t
 
 # Upgrade guide
 
-This page is about the step from 0.16 to 0.17. It begins with the changes that most tests can meet. Coming from an older version? Also read [the step to 0.16](#upgrade-0-16) and [the step to 0.15](#upgrade-0-15) below. Before that, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
+This page is about the step from 0.16 to 0.17. What changes [after that](#upgrade-0-18) comes first below. It begins with the changes that most tests can meet. Coming from an older version? Also read [the step to 0.16](#upgrade-0-16) and [the step to 0.15](#upgrade-0-15) below. Before that, read "Answers that are different" of each release since yours in the [changelog](/reference/changelog).
 
 Your application needs no change, because it talks to Stripe and not to the fake. Only tests can need one, where the fake now answers as Stripe does and did not before. If a test fails after the update, look at your application first: this release finds mistakes that were hidden.
 
@@ -30,6 +30,39 @@ Your application needs no change, because it talks to Stripe and not to the fake
 - [Card forms and the customer portal](#card-forms-and-the-portal)
 - [JSON sent to the local server](#json-sent-to-the-local-server)
 - [Everything else](#everything-else)
+
+## Upgrading to 0.18 from 0.17 {#upgrade-0-18}
+
+0.18 is not released yet. These are the changes that a test can meet.
+
+### The words on an invoice {#words-on-an-invoice}
+
+**Likelihood of impact: medium** if you check the lines of invoices
+
+A line says what one unit costs, as at Stripe:
+
+```php
+expect($line->description)->toBe('1 × Gold'); // [!code --]
+expect($line->description)->toBe('1 × Gold (at $20.00 / month)'); // [!code ++]
+```
+
+### The words of an error {#words-of-an-error}
+
+**Likelihood of impact: medium** if you compare whole error messages
+
+Many errors have Stripe's own words, and those about something unknown no longer end with a full stop. Compare the code of an error instead, such as `resource_missing`, because Stripe can change its words.
+
+### Settings that do not fit together {#settings-that-do-not-fit}
+
+**Likelihood of impact: low**
+
+Checkout Sessions, payment links, configurations of the customer portal, schedules and invoices refuse what Stripe refuses. If a test fails with such an error, your application would have failed at Stripe. Correct the request. The [changelog](/reference/changelog#v0-18-0) names the most likely ones.
+
+### Evidence of a dispute {#evidence-of-a-dispute}
+
+**Likelihood of impact: low**
+
+A new dispute already has what Stripe knows about the payment in its `evidence`. A test that expects it to be empty needs a change.
 
 ## Upgrading to 0.17 from 0.16 {#upgrade-0-17}
 

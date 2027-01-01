@@ -9,6 +9,61 @@ The newest release is at the top. Before you update, read the [upgrade guide](/g
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
+## 0.18.0 {#v0-18-0}
+
+Not released yet · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.17.0...main)
+
+For stripe-fake 0.18.0, thousands of requests were sent to Stripe test mode and to the fake, each with one parameter changed, and the answers were compared. Where the fake took something that Stripe refuses, a test could pass although the application was wrong. Most of those places are closed now.
+
+Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrade#upgrade-0-18) shows the ones that can.
+
+### New
+
+- **More test cards**: 22 more of Stripe's, such as cards that are disputed or refunded after the payment, and 3D Secure with the app of a bank. [See all cards](/guide/test-cards).
+- **Checkout says what invoices say**, with `subscription_data[invoice_settings]`: a description, a footer, your own fields and your tax IDs. So do payment links.
+- **Previews of invoices for customers who don't exist yet**, with `invoices->createPreview()` and `customer_details`.
+- **The link to Stripe's documentation** in each error that has one, as `doc_url`.
+- A quote can name the connected account that issues its invoices.
+
+### Fixed
+
+- A phase of a subscription schedule can have a price made with `price_data`. The fake refused the price because it was not active.
+- An empty `on_behalf_of`, `transfer_data` or `default_payment_method` in a new schedule means that there is none. A schedule can also pause from its start.
+- Lists of disputes by an unknown charge, and of Checkout Sessions by an unknown payment, are empty instead of an error.
+- A missing field of a Radar signal gives Stripe's error.
+
+### Answers that are different
+
+**Checkout and payment links**
+
+- Settings that do not fit together are refused, such as `submit_type: pay` for a subscription, `customer_update` without a customer, a dropdown without options, or a text about a shipping address that is not asked for.
+- A payment link with a recurring price takes no `payment_intent_data`, `invoice_creation` or `customer_creation`, and only payment methods that can renew it. A payment link only takes payment methods for its currency.
+
+**Payments**
+
+- Options of payment methods have Stripe's limits, such as how long a voucher is valid, and the mandates of Canadian debits and PayTo have to be complete.
+- The evidence of a new dispute already has what Stripe knows, such as the name, email address and addresses of the customer, and earlier refunds.
+- A charge with a saved card says more about 3D Secure for the few cards that pass it without a question.
+- A delivery estimate of a shipping rate is 100 days at most.
+
+**Subscriptions and invoices**
+
+- Lines of an invoice are worded as Stripe words them: `1 × Gold (at $20.00 / month)`, `2 × Gold (Tier 2 at $0.80 / month)` or `Free trial for 1 × Gold`.
+- `due_date` and `days_until_due` are refused on an invoice that is not sent, and `days_until_due` in a schedule that does not send its invoices.
+- An invoice item needs an amount or a price.
+
+**Customers and the portal**
+
+- A configuration of the customer portal is refused when its settings contradict each other, or when it lets customers change something without saying what.
+- A customer session shows the features of each component, and refuses those that do not go together.
+- A customer's shipping needs an address.
+- Tax IDs of every type have to look as Stripe wants them. Most types were compared with about 40 values each.
+- `metadata` cannot be empty in a new object, except in a subscription.
+
+**Errors**
+
+- Many messages have Stripe's own words now. `No such customer: 'cus_123'` no longer ends with a full stop.
+
 ## 0.17.0 {#v0-17-0}
 
 1 January 2027 · npm 0.8.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.16.0...v0.17.0)

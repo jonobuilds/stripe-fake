@@ -95,6 +95,26 @@ final readonly class PlaceRules
         }
     }
 
+    /**
+     * The state of a tax rate is the code of one in its country. The fake knows the codes of some countries, and elsewhere only what cannot be
+     * one. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/api/tax_rates/create#create_tax_rate-state
+     */
+    public static function ensureTaxState(mixed $country, mixed $state): void
+    {
+        if (! is_string($state) || $state === '') {
+            return;
+        }
+        if (! is_string($country) || $country === '') {
+            throw StripeError::billingRule('Country codes must be uppercase strings with two characters.');
+        }
+        $country = strtoupper($country);
+        if (preg_match('/^[A-Z0-9]{1,3}$/', $state) !== 1 || (isset(self::STATES[$country]) && ! in_array($state, explode('|', self::STATES[$country]), true))) {
+            throw StripeError::billingRule("Invalid {$country} state code.");
+        }
+    }
+
     private static function canBePostalCode(string $country, string $code): bool
     {
         if (isset(self::DIGITS[$country])) {

@@ -358,6 +358,9 @@ final readonly class Customers implements Endpoints
         }
         $given = $params->nested('shipping', ['address', 'name', 'phone']);
         $given->required('name');
+        if (! $given->has('address')) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::missingParameter('shipping[address]');
+        }
 
         return ['address' => self::address($given) ?? throw StripeError::missingParameter('shipping[address]'), 'name' => $given->string('name'), 'phone' => $given->string('phone')];
     }

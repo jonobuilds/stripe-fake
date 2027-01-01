@@ -95,7 +95,7 @@ final readonly class PaymentLinks implements Endpoints
             'locale' => 'auto',
             ...array_filter(array_intersect_key($link->values, array_flip(self::SHARED)), fn (mixed $value): bool => $value !== null && $value !== [] && $value !== false),
             ...(($link->map('tax_id_collection')['enabled'] ?? false) === true ? ['tax_id_collection' => ['enabled' => true]] : []),
-            ...$this->withTerms($link, 'subscription_data', array_intersect_key($link->map('subscription_data'), ['description' => 1, 'metadata' => 1] + (isset($link->map('subscription_data')['trial_period_days']) ? ['trial_period_days' => 1, 'trial_settings' => 1] : []))),
+            ...$this->withTerms($link, 'subscription_data', self::invoicesOf($link) + array_intersect_key($link->map('subscription_data'), ['description' => 1, 'metadata' => 1] + (isset($link->map('subscription_data')['trial_period_days']) ? ['trial_period_days' => 1, 'trial_settings' => 1] : []))),
             ...($link->is('_isPlan') ? ['payment_method_collection' => $link->text('payment_method_collection')] : ['customer_creation' => $link->text('customer_creation')]),
             ...$this->withTerms($link, 'payment_intent_data', $link->map('payment_intent_data')),
             ...(($invoicing['enabled'] ?? false) === true ? ['invoice_creation' => $invoicing] : []),
@@ -137,6 +137,21 @@ final readonly class PaymentLinks implements Endpoints
     }
 
     /**
+     * What a link says about the invoices of its subscriptions, where that is not what they say anyway.
+     *
+     * @return array<string, array<array-key, mixed>>
+     */
+    private static function invoicesOf(Record $link): array
+    {
+        $settings = Tree::map($link->map('subscription_data'), 'invoice_settings');
+        if (Tree::get($settings, 'issuer.type') !== 'account') {
+            unset($settings['issuer']);
+        }
+
+        return $settings === [] ? [] : ['invoice_settings' => $settings];
+    }
+
+    /**
      * What a link says about connected accounts belongs to the payment or the subscription of its sessions.
      *
      * @param  array<array-key, mixed>  $data
@@ -173,6 +188,7 @@ final readonly class PaymentLinks implements Endpoints
         if ($basket->hasOtherIntervals()) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::refusedValue('A payment link takes recurring prices with the same interval and interval_count only.', 'line_items');
         }
+        $this->checkout->rules($request->account())->ensureLink($given, $basket->isRecurring(), $basket->currency());
         $tax = $this->taxRates->automaticIn($given, $request);
         $tax?->ensureFits($basket->items(), []); // Checked in Stripe test mode on 2026-12-29.
         $shipping = $this->shipping->read($given['shipping_options'] ?? null, $request->account(), $basket->currency());
@@ -231,6 +247,7 @@ final readonly class PaymentLinks implements Endpoints
             $given['automatic_tax'] = AutomaticTax::show($this->taxRates->automaticIn($given, $request));
         }
         $isPlan = $link->is('_isPlan');
+        $this->checkout->rules($request->account())->ensureLink($given, $isPlan, (string) $link->text('currency'));
         $new = [];
         foreach ($given as $name => $value) { // What Stripe merges in its own way, or fills in. Checked in Stripe test mode on 2026-12-30.
             $old = $link->map($name);

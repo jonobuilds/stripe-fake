@@ -195,7 +195,7 @@ final class Charge
         $authentication = match (true) {
             $card->type() !== PaymentTypes::CARD => null,
             $elsewhere !== null => ThreeDSecure::brought($elsewhere),
-            default => $payment->isAuthenticated ? ThreeDSecure::of($card->testCard) : null,
+            default => $payment->isAuthenticated ? ThreeDSecure::of($card->testCard) : ($payment->isOffSession ? null : ThreeDSecure::unasked($card->testCard)),
         };
         $this->authentication = $authentication === null ? null : [...$authentication, 'exemption_indicator' => null];
         $this->options = $card->type() === PaymentTypes::CARD ? $payment->types->wantedFor(PaymentTypes::CARD) : [];

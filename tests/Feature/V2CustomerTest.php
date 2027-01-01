@@ -110,7 +110,7 @@ describe('an account below v2 as a customer', function () {
     })->with([
         'both' => [fn (string $account, string $customer) => ['customer' => $customer, 'customer_account' => $account], [null, 'customer', 'You may only specify one of these parameters: customer, customer_account.']],
         'the account as customer' => [fn (string $account) => ['customer' => $account], [null, 'customer', 'The customer supplied is not valid. Accounts configured as a Customer should be provided in the customer_account field.']],
-        'an unknown one' => [fn () => ['customer_account' => 'acct_nope'], ['resource_missing', 'customer_account', "No such customer: 'acct_nope'."]],
+        'an unknown one' => [fn () => ['customer_account' => 'acct_nope'], ['resource_missing', 'customer_account', "No such customer: 'acct_nope'"]],
         'one that is no customer' => [fn () => ['customer_account' => belowV2('post', '/v2/core/accounts', [])['id']], ['v2_account_missing_configuration', 'customer_account', 'This v2 account must be configured as a customer.']],
     ]);
 

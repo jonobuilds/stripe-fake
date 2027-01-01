@@ -139,8 +139,8 @@ final class SetupIntent
     /** @return array<string, mixed>|null */
     public function lastError(ApiVersion $version): ?array
     {
-        return $this->lastSetupError === null || $this->refused === null ? $this->lastSetupError
-            : $this->lastSetupError + ['payment_method' => $this->refused->toArray($version)];
+        return $this->lastSetupError === null ? null
+            : StripeError::explained($this->lastSetupError) + ($this->refused === null ? [] : ['payment_method' => $this->refused->toArray($version)]);
     }
 
     public function clientSecret(): string

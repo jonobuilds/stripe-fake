@@ -170,6 +170,14 @@ describe('account signals below v2', function () {
             ->and(fn () => $this->fake->accountEvaluation($id)->finds('fraudulent_website', 'low'))->toThrow(StripeFakeException::class, 'does not wait');
     });
 
+    it('needs the details of the activity that it names', function () {
+        $call = fn () => belowV2('post', '/v2/signals/account_evaluations', [
+            'account_details' => ['data' => ['contact_email' => 'sam@example.com']], 'requested_signals' => ['user_multi_accounting'], 'account_activity_details' => ['data' => ['type' => 'registration_attempt']],
+        ]);
+
+        expect(errorBelowV2($call)[1])->toBe('invalid_fields');
+    });
+
     it('lists the newest signal of each type', function () {
         $account = accountBelowV2()['id'];
         $old = $this->fake->hasAccountSignal($account, 'fraudulent_merchant', 'normal', 12.5);

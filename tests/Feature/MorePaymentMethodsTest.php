@@ -187,7 +187,7 @@ it('needs a mandate for every Canadian debit', function (Closure $call, array $r
     'nothing agreed' => [fn () => fromCanada(extra: array_diff_key(CANADIAN, ['mandate_data' => 1])), [400, null, null]],
     'no terms' => [fn () => fromCanada(extra: array_diff_key(CANADIAN, ['payment_method_options' => 1])), [400, null, null]],
     'agreed on paper' => [fn () => fromCanada(extra: ['mandate_data' => ['customer_acceptance' => ['type' => 'offline']]] + CANADIAN), [400, null, 'mandate_data[customer_acceptance][type]']],
-    'an interval without words' => [fn () => fromCanada(extra: ['payment_method_options' => ['acss_debit' => ['mandate_options' => ['payment_schedule' => 'interval']]]] + CANADIAN), [400, null, null]],
+    'an interval without words' => [fn () => fromCanada(extra: ['payment_method_options' => ['acss_debit' => ['mandate_options' => ['payment_schedule' => 'interval']]]] + CANADIAN), [400, null, 'payment_method_options[acss_debit][mandate_options][interval_description]']],
 ]);
 
 it('debits a saved Canadian bank account with its mandate', function () {

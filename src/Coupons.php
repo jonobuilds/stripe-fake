@@ -227,6 +227,8 @@ final readonly class Coupons implements Endpoints
             throw StripeError::refusedValue('percentage must be from 0 to 100, with at most four decimal places.', 'percentage');
         }
 
+        PlaceRules::ensureTaxState($given['country'] ?? null, $given['state'] ?? null);
+
         return ['percentage' => (float) $percentage] + $given + ['active' => true, 'effective_percentage' => (float) $percentage, 'metadata' => [], 'rate_type' => 'percentage'];
     }
 }

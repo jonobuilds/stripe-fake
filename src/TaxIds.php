@@ -29,19 +29,36 @@ final readonly class TaxIds implements Endpoints
     private const COUNTRIES = ['EL' => 'GR', 'XI' => 'GB'];
 
     /**
-     * What a value has to look like. Of each type, one that Stripe takes and one that it refuses were checked in test mode on 2026-12-31. Spaces,
-     * dots, dashes and slashes do not count, and neither do capitals. Any other type takes everything with a letter or a digit.
+     * What a value has to look like. Checked in Stripe test mode on 2026-12-31 and 2027-01-01, for most types with about 40 values of other lengths
+     * and with a letter in the place of each digit. Spaces, dots, dashes and slashes do not count, and neither do capitals.
      *
      * @link https://docs.stripe.com/billing/customer/tax-ids#supported-tax-id
      */
     private const PATTERNS = [
-        'ae_trn' => '\d{15}', 'au_abn' => '\d{11}', 'au_arn' => '\d{12}', 'bg_uic' => '\d{9}(\d{4})?', 'br_cnpj' => '[A-Z0-9]{12}\d{2}', 'br_cpf' => '\d{11}', 'ca_bn' => '\d{9}',
-        'ca_gst_hst' => '\d{9}RT\d{4}', 'ca_qst' => '\d{10}TQ\d{4}', 'ch_uid' => 'CHE\d{9}(HR)?', 'ch_vat' => 'CHE\d{9}(MWST|TVA|IVA)', 'cl_tin' => '\d{7,8}[0-9K]', 'co_nit' => '\d{9,10}',
-        'es_cif' => '[A-Z]\d{7}[A-Z0-9]', 'eu_oss_vat' => 'EU\d{9}', 'eu_vat' => self::EU_VAT, 'gb_vat' => '(GB)?(\d{9}|\d{12}|GD\d{3}|HA\d{3})', 'hk_br' => '\d{8}', 'hr_oib' => '\d{11}', 'hu_tin' => '\d{11}',
-        'id_npwp' => '\d{15,16}', 'il_vat' => '\d{9}', 'in_gst' => '\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}', 'is_vat' => '\d{5,6}', 'jp_cn' => '\d{13}', 'jp_rn' => '\d{5}', 'jp_trn' => 'T\d{13}', 'kr_brn' => '\d{10}',
-        'li_uid' => 'CHE\d{9}', 'mx_rfc' => '[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}', 'my_sst' => '[A-Z]\d{14}', 'no_vat' => '\d{9}MVA', 'nz_gst' => '\d{8,9}', 'ro_tin' => '\d{13}', 'ru_inn' => '\d{10}(\d{2})?', 'sa_vat' => '\d{15}',
-        'sg_gst' => 'M\d{8}X', 'sg_uen' => '(\d{8,9}|[TSR]\d{2}[A-Z]{2}\d{4})[A-Z]', 'si_tin' => '\d{8}', 'th_vat' => '\d{13}', 'tr_tin' => '\d{10}', 'tw_vat' => '\d{8}', 'ua_vat' => '\d{9}|\d{12}', 'us_ein' => '\d{9}',
-        'za_vat' => '4\d{9}',
+        'ad_nrt' => '[A-Z]\d{6}[A-Z]', 'ae_trn' => '\d{15}', 'al_tin' => '[A-Z]\d{8}[A-Z]', 'am_tin' => '\d{8}', 'ao_tin' => '5\d{9}', 'ar_cuit' => '\d{11}',
+        'au_abn' => '\d{11}', 'au_acn' => '\d{9}', 'au_arn' => '\d{12}', 'au_wpn' => '00\d{9}', 'aw_tin' => '\d{7,8}', 'az_tin' => '\d{10}', 'ba_tin' => '\d{12}',
+        'bb_tin' => '1\d{12}', 'bd_bin' => '\d{13}', 'bf_ifu' => '\d{8}[A-Z]', 'bg_uic' => '\d{9}(\d{4})?', 'bh_vat' => '\d{15}', 'bj_ifu' => '\d{13}',
+        'bo_tin' => '\d{9,12}', 'br_cnpj' => '[A-Z0-9]{12}\d{2}', 'br_cpf' => '\d{11}', 'bs_tin' => '\d{9}', 'bw_vat' => '[A-Z][A-Z0-9]?\d{11}00\d{0,4}',
+        'by_tin' => '\d{9}', 'ca_bn' => '\d{9}', 'ca_gst_hst' => '\d{9}RT\d{4}', 'ca_pst_bc' => 'PST\d{8}', 'ca_pst_mb' => '\d{7}', 'ca_pst_sk' => '\d{7}',
+        'ca_qst' => '\d{10}TQ\d{4}', 'cd_nif' => 'A\d{7}[A-Z]', 'ch_uid' => 'CHE\d{9}(HR)?', 'ch_vat' => 'CHE\d{9}(MWST|TVA|IVA)', 'ci_vat' => '\d{7}[A-Z]',
+        'cl_tin' => '\d{7,8}[0-9K]', 'cm_niu' => '[A-Z]\d{12}[A-Z]', 'cn_tin' => '[A-Z0-9]{15}|[A-Z0-9]{18}', 'co_nit' => '\d{9,10}', 'cr_tin' => '\d{10}',
+        'cv_nif' => '\d{9}', 'cz_dic' => 'CZ\d{8,10}', 'de_stn' => '\d{10,11}', 'do_rcn' => '\d{9,11}', 'ec_ruc' => '\d{13}', 'eg_tin' => '\d{9}',
+        'es_cif' => '[A-Z]\d{7}[A-Z0-9]', 'et_tin' => '\d{10}', 'eu_oss_vat' => 'EU\d{9}', 'eu_vat' => self::EU_VAT, 'fo_vat' => 'FO\d{6}', 'fr_siren' => '\d{9}',
+        'fr_siret' => '\d{14}', 'fr_spi' => '\d{13}', 'gb_vat' => '(GB)?(\d{9}|\d{12}|GD\d{3}|HA\d{3})', 'ge_vat' => '\d{9}|\d{11}', 'gh_tin' => 'C\d{10}',
+        'gi_tin' => '\d{5,6}', 'gn_nif' => '\d{9}', 'hk_br' => '\d{8}', 'hr_oib' => '\d{11}', 'hu_tin' => '\d{11}', 'ic_nif' => '[A-Z0-9]\d{7}[A-Z0-9]',
+        'id_npwp' => '\d{15,16}', 'il_vat' => '\d{9}', 'in_gst' => '\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}', 'is_kt' => '\d{10}', 'is_vat' => '\d{5,6}',
+        'it_cf' => '[A-Z]{6}\d{2}[A-Z]\d{2}[A-Z]\d{3}[A-Z]', 'jp_cn' => '\d{13}', 'jp_rn' => '\d{5}', 'jp_trn' => 'T\d{13}', 'ke_pin' => 'P\d{9}[A-Z]',
+        'kg_tin' => '\d{14}', 'kh_tin' => '[A-Z0-9]{13,14}', 'kr_brn' => '\d{10}', 'kz_bin' => '\d{12}', 'la_tin' => '\d{12}', 'li_uid' => 'CHE\d{9}',
+        'li_vat' => '\d{5}', 'lk_vat' => '\d{13}', 'ma_vat' => '\d{8}', 'md_cf' => '\d{6,9}|[E\d]\d{12}', 'md_vat' => '\d{7}', 'me_pib' => '\d{8}',
+        'mk_vat' => 'MK\d{13}', 'mr_nif' => '\d{8}', 'mu_vat' => 'VAT\d{8}', 'mx_rfc' => '[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}', 'my_frp' => '\d{8}',
+        'my_itn' => '[A-Z]\d{10,11}', 'my_sst' => '[A-Z]\d{14}', 'mz_nuit' => '\d{9}', 'ng_tin' => '\d{13}', 'no_vat' => '\d{9}MVA', 'no_voec' => '\d{7}',
+        'np_pan' => '\d{9}', 'nz_bn' => '\d{13}', 'nz_gst' => '\d{8,9}', 'om_vat' => 'OM\d{10}', 'pe_ruc' => '\d{11}', 'ph_tin' => '\d{9}|\d{12,14}',
+        'pl_nip' => '\d{10}', 'pt_nif' => '\d{9}', 'py_ruc' => '[A-Z0-9]{7,10}', 'ro_tin' => '\d{13}', 'rs_pib' => '\d{9}|\d{13}', 'ru_inn' => '\d{10}(\d{2})?',
+        'ru_kpp' => '\d{9}', 'sa_vat' => '\d{15}', 'sg_gst' => 'M\d{8}X', 'sg_uen' => '(\d{8,9}|[TSR]\d{2}[A-Z]{2}\d{4})[A-Z]', 'si_tin' => '\d{8}',
+        'sm_coe' => 'SM\d{5}', 'sn_ninea' => '[A-Z0-9]{9,12}', 'sr_fin' => '\d{10}', 'sv_nit' => '\d{14}', 'th_vat' => '\d{13}', 'tj_tin' => '\d{9}',
+        'tr_tin' => '\d{10}', 'tt_bir' => '\d{10}', 'tt_vat' => '\d{6}', 'tw_vat' => '\d{8}', 'tz_vat' => '\d{8}[A-Z]', 'ua_vat' => '\d{9}|\d{12}', 'ug_tin' => '\d{10}',
+        'us_ein' => '\d{9}', 'uy_ruc' => '\d{12}', 'uz_tin' => '\d{9}', 'uz_vat' => '\d{12}', 've_rif' => '[A-Z]\d{9}', 'vn_tin' => '\d{10}|\d{12,13}',
+        'za_vat' => '4\d{9}', 'zm_tin' => '\d{10}', 'zw_tin' => '\d{10}',
     ];
 
     /** The numbers of each country in the EU, and of the United Kingdom, for which Stripe takes them too. */

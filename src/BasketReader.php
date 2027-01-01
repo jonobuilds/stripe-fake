@@ -20,6 +20,14 @@ final readonly class BasketReader
 
     public function __construct(private Library $library, private Catalogue $catalogue) {}
 
+    /** Null when there is no such price. */
+    public function isRecurring(string $price, ?string $account): ?bool
+    {
+        $known = $this->catalogue->price($price, $account);
+
+        return $known === null ? null : $known->recurring !== null;
+    }
+
     /**
      * @param  array<array-key, mixed>  $given  What Input has read.
      * @param  bool  $isTrial  Whether plans cost nothing yet.
@@ -157,7 +165,11 @@ final readonly class BasketReader
 
             return $price->isActive ? $price : throw StripeError::refusedValue("The price {$id} is not active.", "line_items[{$place}]");
         }
-        $data = is_array($given['price_data'] ?? null) ? $given['price_data'] : throw StripeError::refusedValue('This line needs a price or price_data.', "line_items[{$place}]");
+        $data = is_array($given['price_data'] ?? null) ? $given['price_data'] : throw match ($for) { // Checked in Stripe test mode on 2027-01-01.
+            BasketKind::Quote => StripeError::refusedValue('When creating a new line item, you must specify either `price` or `price_data`.'),
+            BasketKind::PaymentLink => StripeError::refusedValue('Must provide price or price_data.', code: 'parameter_missing'),
+            BasketKind::Checkout => StripeError::refusedValue('You must provide one of `price` or `price_data` for each line item when using prices.', "line_items[{$place}]"),
+        };
         $product = is_array($data['product_data'] ?? null) ? $this->product($data['product_data'], $account) : $data['product'] ?? null;
         if (! is_string($product)) {
             throw StripeError::refusedValue('price_data needs a product or product_data.', "line_items[{$place}][price_data]");
