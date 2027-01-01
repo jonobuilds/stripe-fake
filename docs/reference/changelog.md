@@ -11,7 +11,7 @@ The local server has its own version on npm. From 0.11.0 on, it is next to the d
 
 ## 0.17.0 {#v0-17-0}
 
-Not released yet · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.16.0...main)
+1 January 2027 · npm 0.8.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.16.0...v0.17.0)
 
 stripe-fake 0.17.0 has no big new feature. The whole package was reviewed, and about 100 places were corrected where a test could pass although the application was wrong. Most answers were compared with Stripe test mode again.
 
@@ -31,6 +31,8 @@ Some tests that pass on 0.16.0 can need a change, above all tests of connected a
 - The Rust helper fails a test when the server is gone at its end, starts the server when `STRIPE_FAKE_URL` is empty, and waits for slow webhooks. The Ruby helper also checks a block that ends with `return`.
 - The health check of the Docker image finds a server on another `--port`.
 - The Pest plugin cleans up after the `afterEach` of your test file, so that one can still ask the fake.
+
+For the local server and the JavaScript helper, all of this needs version 0.8.0 or later of the npm package, or of the Docker image. The Rust crate is at 0.4.0, and the helpers for Python, Ruby and Go are at 0.2.0. They need that version of the server to lose several answers.
 
 ### Answers that are different
 

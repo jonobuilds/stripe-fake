@@ -57,7 +57,7 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
-stripe-fake = "0.3"
+stripe-fake = "0.4"
 ```
 
 ```rust [src/lib.rs]

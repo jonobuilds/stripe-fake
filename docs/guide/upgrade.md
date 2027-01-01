@@ -42,7 +42,13 @@ Until 1.0, Composer does not go from 0.16 to 0.17 by itself. Ask for the new ver
 composer require --dev jonobuilds/stripe-fake:^0.17
 ```
 
-If you use the [local server](/guide/local-server) or a helper of another language, update that too. The [changelog](/reference/changelog#v0-17-0) says what is new in them.
+If you use the [local server](/guide/local-server) from npm, version 0.8.0 is the one with these changes. The [Docker image](/guide/docker) has the same version:
+
+```bash
+npm install --save-dev stripe-fake@^0.8
+```
+
+Update a helper of another language together with the server: the Rust crate to 0.4.0, and those for Python, Ruby and Go to 0.2.0. The [changelog](/reference/changelog#v0-17-0) says what is new in them.
 
 ### Webhooks of connected accounts
 

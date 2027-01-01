@@ -2,7 +2,7 @@
 
 Gem::Specification.new do |spec|
   spec.name = "stripe-fake"
-  spec.version = "0.1.0"
+  spec.version = "0.2.0"
   spec.summary = "A Stripe that remembers, for the tests of Ruby applications. Experimental."
   spec.authors = ["Jonathan MacGregor"]
   spec.license = "MIT"
