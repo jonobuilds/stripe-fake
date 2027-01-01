@@ -20,6 +20,8 @@ final class ValueRules
         'payment_method_options[card][three_d_secure][network_options][cartes_bancaires][cb_score]' => [0, 99],
         'payment_method_options[konbini][expires_after_days]' => [1, 60],
         'payment_method_options[oxxo][expires_after_days]' => [1, 7],
+        'payment_method_options[payto][mandate_options][amount]' => [1, PHP_INT_MAX],
+        'payment_method_options[pix][expires_after_seconds]' => [60, 1_209_600],
     ];
 
     /** The moments that cannot be still to come. */
@@ -37,7 +39,12 @@ final class ValueRules
     public static function ensure(string $name, string $value, array $beside, string $path): void
     {
         if (preg_match(self::ON_INTENTS, $path) !== 1) {
+            OtherValueRules::ensure($name, $value, $path);
+
             return;
+        }
+        if ($name === 'payment_method_options[pix][expires_after_seconds]' && preg_match('/^\d+$/', $value) === 1 && (int) $value < 60) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::refusedValue("This value must be greater than or equal to 60 (it currently is '{$value}').", $name);
         }
         if (isset(self::RANGES[$name]) && preg_match('/^-?\d{1,18}$/', $value) === 1) {
             StripeError::ensureWithin((int) $value, self::RANGES[$name], $name);

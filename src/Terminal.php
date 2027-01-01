@@ -37,9 +37,6 @@ final readonly class Terminal implements Endpoints
 
     private const JAPANESE_ADDRESS = ['city' => '', 'country' => '', 'line1' => '', 'line2' => '', 'postal_code' => '', 'state' => '', 'town' => ''];
 
-    /** Tips are chosen from this many percentages or more. */
-    private const FEWEST_PERCENTAGES = 3;
-
     private Resource $locations;
 
     private Resource $readers;
@@ -90,11 +87,10 @@ final readonly class Terminal implements Endpoints
      */
     private function location(array $given, RecordedRequest $request): array
     {
-        if (! isset($given['address'], $given['display_name'])) {
-            if (isset($given['address_kana']) || isset($given['address_kanji'])) {
-                return $this->withOverrides([...$given, ...self::japanese($given, $request), 'device_deploy_group_details' => new stdClass, 'device_deploy_groups' => []], $given, $request);
-            }
-            throw StripeError::rule('A location needs an address and a display_name.', null, 'parameter_missing');
+        TerminalRules::ensureAnAddress($given);
+        $given = ['metadata' => $given['metadata'] ?? []] + self::withPhone($given, is_array($given['address'] ?? null) ? $given['address']['country'] ?? 'JP' : 'JP');
+        if (! isset($given['address'])) {
+            return $this->withOverrides([...$given, ...self::japanese($given, $request), 'device_deploy_group_details' => new stdClass, 'device_deploy_groups' => []], $given, $request);
         }
         $address = is_array($given['address']) ? $given['address'] : [];
         PlaceRules::ensure($address);
@@ -116,7 +112,17 @@ final readonly class Terminal implements Endpoints
     private function move(array $given, Record $location, RecordedRequest $request): array
     {
         $groups = $this->updates->groupsOf($given, $location, $request);
-        if ($location->map('address_kana') !== []) {
+        $isInJapan = $location->map('address_kana') !== [] || $location->map('address_kanji') !== [];
+        foreach ($isInJapan ? [] : ['address_kana', 'address_kanji'] as $name) {
+            if (isset($given[$name])) {
+                TerminalRules::ensureNames(array_intersect_key($given, [$name => 1]), true);
+                throw TerminalRules::otherCountry("{$name}[country]");
+            }
+        }
+        TerminalRules::ensureNames($given, $isInJapan);
+        TerminalRules::ensureAName(Input::merge($location->values, $given));
+        $given = self::withPhone($given, $isInJapan ? 'JP' : $location->map('address')['country'] ?? 'US');
+        if ($isInJapan) {
             if (isset($given['address'])) {
                 throw StripeError::rule('The address of a location in JP goes in address_kana or address_kanji.');
             }
@@ -125,8 +131,8 @@ final readonly class Terminal implements Endpoints
             return $this->withOverrides([...$merged, ...self::japanese($merged, $request), ...$groups], $given, $request);
         }
         $address = is_array($given['address'] ?? null) ? $given['address'] : [];
-        if (isset($address['country']) && $address['country'] !== $location->map('address')['country']) {
-            throw StripeError::refusedValue('The country of a location cannot change.', 'address[country]');
+        if (array_key_exists('country', $address) && $address['country'] !== $location->map('address')['country']) {
+            throw TerminalRules::otherCountry('address[country]');
         }
         $address = array_map(fn (mixed $value): mixed => $value ?? '', array_replace($location->map('address'), $address));
         PlaceRules::ensure($address);
@@ -143,15 +149,9 @@ final readonly class Terminal implements Endpoints
      */
     private static function japanese(array $given, RecordedRequest $request): array
     {
-        if (array_filter(['display_name', 'display_name_kana', 'display_name_kanji'], fn (string $name): bool => isset($given[$name])) === []) {
-            throw StripeError::rule('A location needs a display_name, a display_name_kana or a display_name_kanji.', null, 'parameter_missing');
-        }
         $values = ['address' => array_fill_keys(array_keys(self::ADDRESS), null), 'display_name' => $given['display_name'] ?? '', 'display_name_kana' => $given['display_name_kana'] ?? null, 'display_name_kanji' => $given['display_name_kanji'] ?? null];
         foreach (['kana', 'kanji'] as $script) {
             $address = is_array($given["address_{$script}"] ?? null) ? $given["address_{$script}"] : [];
-            if (($address['country'] ?? 'JP') !== 'JP') {
-                throw StripeError::refusedValue('An address in kana or kanji is in JP.', "address_{$script}[country]");
-            }
             foreach (['city', 'postal_code', 'state', 'town'] as $name) {
                 if (($address[$name] ?? '') === '') {
                     throw UnsupportedRequest::detail($request->method, $request->path, "an address in Japan without address_{$script}[{$name}], which Stripe then writes itself,");
@@ -180,6 +180,15 @@ final readonly class Terminal implements Endpoints
         return array_filter($values, fn (mixed $value, string $name): bool => $value !== null || ! in_array($name, ['configuration_overrides', 'phone'], true), ARRAY_FILTER_USE_BOTH);
     }
 
+    /**
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private static function withPhone(array $given, mixed $country): array
+    {
+        return is_string($given['phone'] ?? null) ? ['phone' => PhoneNumbers::read($given['phone'], 'phone', is_string($country) ? $country : '')] + $given : $given;
+    }
+
     private function isConfiguration(string $id, RecordedRequest $request): bool
     {
         $configuration = $this->library->record('terminal.configuration', $id, $request->account());
@@ -196,8 +205,8 @@ final readonly class Terminal implements Endpoints
     private function reader(array $given, RecordedRequest $request): array
     {
         $code = is_string($given['registration_code'] ?? null) ? $given['registration_code'] : '';
-        $type = self::SIMULATED[$code] ?? throw StripeError::refusedValue("The registration code '{$code}' is not the one of a simulated reader: ".implode(', ', array_keys(self::SIMULATED)).'.', 'registration_code');
-        $location = $given['location'] ?? throw StripeError::rule('A reader needs a location.', null, 'parameter_missing');
+        $type = self::SIMULATED[$code] ?? throw StripeError::refusedValue("Invalid registration code tokens [{$code}]. The fake has the simulated readers: ".implode(', ', array_keys(self::SIMULATED)).'.', 'registration_code');
+        $location = $given['location'] ?? throw StripeError::rule('Missing required param: location.', null, 'parameter_missing');
         if (! is_string($location) || $this->library->record('terminal.location', $location, $request->account()) === null) {
             throw StripeError::noSuch(404, 'location', is_string($location) ? $location : '', null);
         }
@@ -283,10 +292,10 @@ final readonly class Terminal implements Endpoints
      */
     private function configuration(array $given, RecordedRequest $request): array
     {
-        self::ensureTips($given);
-        $this->ensurePictures($given, $request);
+        TerminalRules::ensureConfiguration($given);
+        $this->ensureFiles($given, $request);
 
-        return [...array_filter($given, fn (mixed $value): bool => $value !== null), 'is_account_default' => false, 'name' => $given['name'] ?? ''];
+        return [...self::withoutUnset($given), 'is_account_default' => false, 'name' => $given['name'] ?? ''];
     }
 
     /**
@@ -300,19 +309,30 @@ final readonly class Terminal implements Endpoints
         if ($configuration->isDeleted) {
             throw StripeError::noSuch(404, 'configuration', $configuration->id, 'configuration');
         }
-        self::ensureTips($given);
-        $this->ensurePictures($given, $request);
+        TerminalRules::ensureConfiguration($given);
+        $this->ensureFiles($given, $request);
         $name = array_key_exists('name', $given) ? ['name' => $given['name'] ?? ''] : [];
 
-        return array_filter([...Input::merge($configuration->values, $given), ...$name], fn (mixed $value): bool => $value !== null);
+        return self::withoutUnset([...Input::merge($configuration->values, $given), ...$name]);
     }
 
     /**
-     * The picture that a kind of reader shows has to be a file. Checked in Stripe test mode on 2026-12-31.
+     * Stripe leaves a kind of reader out once it has no picture any more. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array<string, mixed>  $values
+     * @return array<string, mixed>
+     */
+    private static function withoutUnset(array $values): array
+    {
+        return array_filter($values, fn (mixed $value): bool => $value !== null && $value !== ['splashscreen' => null] && $value !== ['admin_menu_passcode' => null]);
+    }
+
+    /**
+     * The picture that a kind of reader shows has to be a file, and so do the certificates of its network. Checked in Stripe test mode on 2027-01-01.
      *
      * @param  array<string, mixed>  $given
      */
-    private function ensurePictures(array $given, RecordedRequest $request): void
+    private function ensureFiles(array $given, RecordedRequest $request): void
     {
         foreach ($given as $reader => $terms) {
             $file = is_array($terms) ? $terms['splashscreen'] ?? null : null;
@@ -320,15 +340,13 @@ final readonly class Terminal implements Endpoints
                 throw StripeError::noSuch(400, 'file_upload', $file, "{$reader}[splashscreen]");
             }
         }
-    }
-
-    /** @param  array<string, mixed>  $given */
-    private static function ensureTips(array $given): void
-    {
-        foreach (is_array($given['tipping'] ?? null) ? $given['tipping'] : [] as $currency => $tips) {
-            $percentages = is_array($tips) ? $tips['percentages'] ?? null : null;
-            if (is_array($percentages) && count($percentages) < self::FEWEST_PERCENTAGES) {
-                throw StripeError::refusedValue('A tip needs at least '.self::FEWEST_PERCENTAGES.' percentages to choose from.', "tipping[{$currency}][percentages]");
+        $network = is_array($given['wifi'] ?? null) ? $given['wifi'] : [];
+        foreach (['enterprise_eap_peap', 'enterprise_eap_tls'] as $type) {
+            foreach (['client_certificate_file', 'private_key_file', 'ca_certificate_file'] as $name) {
+                $file = is_array($network[$type] ?? null) ? $network[$type][$name] ?? null : null;
+                if (is_string($file) && $this->library->record('file', $file, $request->account()) === null) {
+                    throw StripeError::noSuch(400, 'file_upload', $file, "wifi[{$type}][{$name}]");
+                }
             }
         }
     }
@@ -377,6 +395,9 @@ final readonly class Terminal implements Endpoints
     private function onboard(RecordedRequest $request, ApiVersion $version): Response
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.'/onboarding_links');
+        if (is_string($given['on_behalf_of'] ?? null) && $this->library->onAnyAccount('account', $given['on_behalf_of']) === null) {
+            throw StripeError::rule("You must provide a value for 'connected_account_id'.");
+        }
         $options = is_array($given['link_options'] ?? null) ? $given['link_options'] : [];
         if (is_array($options['apple_terms_and_conditions'] ?? null)) {
             $options['apple_terms_and_conditions'] += ['allow_relinking' => false];

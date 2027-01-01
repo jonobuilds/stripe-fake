@@ -71,6 +71,12 @@ final readonly class ReaderActions implements Endpoints
             ...$routes,
             self::TEST_PATH.'present_payment_method' => fn (RecordedRequest $request, ApiVersion $version, string $id): Response => $this->answer($request, $version, $id, self::TEST_PATH.'present_payment_method', function (array $given, Record $reader) use ($request): void {
                 if (isset($given[PaymentTypes::CARD]) || ($given['type'] ?? null) === PaymentTypes::CARD) {
+                    if (($given['type'] ?? null) !== PaymentTypes::CARD) {
+                        throw StripeError::rule('Set `type` to `card` when providing `card` details.', 'type');
+                    }
+                    if (! isset($given[PaymentTypes::CARD]) && ! $this->isTyped($reader)) {
+                        $this->type($reader, '', 0, 0);
+                    }
                     $typed = is_array($given[PaymentTypes::CARD] ?? null) ? $given[PaymentTypes::CARD] : throw StripeError::missingParameter('card');
                     $this->type($reader, is_string($typed['number']) ? $typed['number'] : '', is_int($typed['exp_month']) ? $typed['exp_month'] : 0, is_int($typed['exp_year']) ? $typed['exp_year'] : 0);
 
@@ -193,7 +199,7 @@ final readonly class ReaderActions implements Endpoints
     public function type(Record $reader, string $number, int $month, int $year): void
     {
         if (! $this->isTyped($reader)) {
-            throw StripeError::rule('The reader does not ask for a card number. Send process_config[moto] with the action.');
+            throw StripeError::rule('This simulated reader is not collecting a MO/TO payment. Please cancel the current reader action and retry it with process_config[moto]=true.');
         }
         $testCard = TestCards::fromNumber($number) ?? throw StripeError::refusedValue('The fake knows only the numbers of Stripe\'s test cards.', 'card[number]');
         if ($month < 1 || $month > 12 || $year * 100 + $month < (int) gmdate('Ym', Clock::now())) {
@@ -261,7 +267,7 @@ final readonly class ReaderActions implements Endpoints
     public function timeOut(Record $reader): void
     {
         $this->waiting($reader, ['collect_inputs']) ?? throw StripeError::rule('The reader is not collecting inputs.');
-        $this->fail($reader, 'collect_inputs_timeout', 'Nobody answered on the reader in time.');
+        $this->fail($reader, 'collect_inputs_timeout', 'collect inputs was timed out');
     }
 
     /**
@@ -340,7 +346,7 @@ final readonly class ReaderActions implements Endpoints
     /** @param  array<string, mixed>  $given */
     private function collect(array $given, Record $reader, ApiVersion $version): void
     {
-        $payment = $this->payment($given, $reader, 'requires_payment_method');
+        $payment = $this->payment($given, $reader, 'requires_payment_method', 'Payment intent');
         self::ensureConsent($payment, $given['collect_config'] ?? null, $version);
         $this->start($reader, 'collect_payment_method', ['payment_intent' => $payment->id] + self::config($given, 'collect_config'), $given['collect_config'] ?? null);
     }
@@ -366,6 +372,9 @@ final readonly class ReaderActions implements Endpoints
             throw StripeError::rule("The reader cannot use this SetupIntent, because its status is {$setup->status}.");
         }
         self::ensureInPerson($setup->types, $reader->is('_is_typed'));
+        if (($given['allow_redisplay'] ?? null) === 'unspecified') {
+            throw self::needsConsent();
+        }
         // The specification does not have allow_redisplay in it.
         $config = array_filter(['allow_redisplay' => $given['allow_redisplay'] ?? null], is_string(...)) + (is_array($given['process_config'] ?? null) ? $given['process_config'] : []);
         $this->start($reader, 'process_setup_intent', ['setup_intent' => $setup->id] + ($config === [] ? [] : ['process_config' => $config]), $given);
@@ -420,7 +429,7 @@ final readonly class ReaderActions implements Endpoints
     private function display(array $given, Record $reader): void
     {
         if (! is_array($given['cart'] ?? null)) {
-            throw StripeError::rule('A reader display of type cart needs a cart.');
+            throw StripeError::rule('The cart field cannot be empty.');
         }
         $this->start($reader, 'set_reader_display', ['cart' => $given['cart'] + ['tax' => 0], 'type' => 'cart'], null);
     }
@@ -435,6 +444,11 @@ final readonly class ReaderActions implements Endpoints
             $selection = is_array($input['selection'] ?? null) ? $input['selection'] : null;
             if ($type === 'selection' && $selection === null) {
                 throw StripeError::missingParameter("inputs[{$place}][selection]");
+            }
+            foreach (is_array($input['toggles'] ?? null) ? $input['toggles'] : [] as $toggle) {
+                if (! is_array($toggle) || (! isset($toggle['title']) && ! isset($toggle['description']))) {
+                    throw StripeError::rule('Must provide toggle[title] or toggle[description].', "inputs[{$place}][toggles][title]", 'parameter_missing');
+                }
             }
             $inputs[] = [
                 'custom_text' => (is_array($input['custom_text'] ?? null) ? $input['custom_text'] : []) + ['description' => null, 'skip_button' => null, 'submit_button' => null, 'title' => null],
@@ -468,14 +482,17 @@ final readonly class ReaderActions implements Endpoints
     }
 
     /** @param  array<string, mixed>  $given */
-    private function payment(array $given, Record $reader, string $status): PaymentIntent
+    private function payment(array $given, Record $reader, string $status, string $called = 'PaymentIntent'): PaymentIntent
     {
         $id = is_string($given['payment_intent'] ?? null) ? $given['payment_intent'] : '';
         $payment = $this->payments->named($id, $reader->account) ?? throw StripeError::noSuch(400, 'payment_intent', $id, 'payment_intent');
+        if ($status === 'requires_confirmation' && $payment->status !== $status) {
+            throw StripeError::rule('Payment intent must be in the requires_confirmation state to be confirmed by a reader.', null, 'intent_invalid_state');
+        }
+        self::ensureInPerson($payment->types, $reader->is('_is_typed'), $called);
         if ($payment->status !== $status) {
             throw StripeError::rule("The reader needs a PaymentIntent whose status is {$status}, and this one is {$payment->status}.", null, 'intent_invalid_state');
         }
-        self::ensureInPerson($payment->types, $reader->is('_is_typed'));
 
         return $payment;
     }
@@ -485,11 +502,16 @@ final readonly class ReaderActions implements Endpoints
     {
         $redisplay = is_array($config) ? $config['allow_redisplay'] ?? null : null;
         if ($payment->setupFutureUsage !== null && ! in_array($redisplay, ['always', 'limited'], true) && ! $version->isBefore(ApiVersion::September2024)) {
-            throw StripeError::rule('Saving a card from a reader needs allow_redisplay, as always or limited.');
+            throw self::needsConsent();
         }
     }
 
-    private static function ensureInPerson(PaymentTypes $types, bool $isTyped): void
+    private static function needsConsent(): StripeError
+    {
+        return StripeError::rule('You must specify `allow_redisplay` as `always` or `limited` when saving payment methods with Terminal.');
+    }
+
+    private static function ensureInPerson(PaymentTypes $types, bool $isTyped, string $called = 'SetupIntent'): void
     {
         if ($isTyped) {
             if (! in_array(PaymentTypes::CARD, $types->types, true)) {
@@ -499,7 +521,7 @@ final readonly class ReaderActions implements Endpoints
             return;
         }
         if (array_filter($types->types, PaymentTypes::isPresent(...)) === []) {
-            throw StripeError::rule('The payment method types have to include card_present for a reader.', null, 'payment_method_unsupported_type');
+            throw StripeError::rule("{$called} must accept an in-person payment method.", null, 'payment_method_unsupported_type');
         }
     }
 

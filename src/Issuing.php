@@ -310,7 +310,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             throw StripeError::rule("The 'name' field must not contain special characters or numbers.", 'name');
         }
         $phone = $given['phone_number'] ?? null;
-        if (is_string($phone) && strlen((string) preg_replace('/\D/', '', $phone)) < 8) {
+        if (is_string($phone) && $phone !== '' && strlen((string) preg_replace('/\D/', '', $phone)) < 8) {
             throw StripeError::rule("\"{$phone}\" is an invalid phone number. Enter a complete phone number.", 'phone_number');
         }
         $type = $given['type'] ?? $holder?->text('type') ?? 'individual';
@@ -408,14 +408,19 @@ final readonly class Issuing implements Deadlines, Endpoints
             $this->ensureSpendable($given['financial_account'], $request->account());
         }
         if (isset($given['lifecycle_controls']) && $given['type'] !== 'virtual') {
-            throw StripeError::rule('Only a virtual card can have lifecycle_controls.', 'lifecycle_controls');
+            throw StripeError::rule('payment_count lifecycle control cannot be set for a physical card.');
         }
         $currency = is_string($given['currency']) ? strtolower($given['currency']) : '';
         if ($this->spendsFinancialAccounts($request->account())) { // Checked in Stripe test mode on 2026-12-31.
             if ($currency !== 'usd') {
                 throw StripeError::rule('The currency of a card for a financial account can only be usd.', 'currency');
             }
-            $given['financial_account'] ??= throw StripeError::missingParameter('financial_account');
+            $given['financial_account'] ??= throw StripeError::rule('The financial account id must be specified.', 'financial_account', 'parameter_missing');
+        }
+        foreach (['exp_month' => 'exp_year', 'exp_year' => 'exp_month'] as $one => $other) {
+            if (isset($given[$one]) && ! isset($given[$other])) {
+                throw StripeError::rule("Must provide {$other} if you provide {$one}.");
+            }
         }
         $replaced = $this->replaced($given, $request->account());
         $holder = isset($given['cardholder']) || $replaced === null
@@ -471,7 +476,7 @@ final readonly class Issuing implements Deadlines, Endpoints
             throw StripeError::rule("Cards with status 'canceled' cannot be updated.", 'status');
         }
         if (isset($given['cancellation_reason']) && ($status ?? $card->text('status')) !== 'canceled') {
-            throw StripeError::rule('A cancellation_reason only goes with the status canceled.');
+            throw StripeError::rule('The `status` of this card must be `canceled` if `cancellation_reason` is provided.');
         }
         if (isset($given['financial_account'])) {
             if ($card->text('financial_account') === null) {
@@ -483,7 +488,10 @@ final readonly class Issuing implements Deadlines, Endpoints
             $given['personalization_design'] = $this->designOf($given, $card->text('type') === 'physical', $request->account());
         }
         if (isset($given['shipping'])) {
-            if ($card->text('type') !== 'physical' || $card->map('shipping')['status'] !== 'pending') {
+            if ($card->text('type') !== 'physical') {
+                $this->shipping($given['shipping'], false, (string) $card->text('currency'), $version);
+            }
+            if (($card->map('shipping')['status'] ?? null) !== 'pending') {
                 throw StripeError::rule('The card is no longer pending shipment. You can only update card shipments with `pending` status.');
             }
             $given['shipping'] = $this->shipping($given['shipping'], true, (string) $card->text('currency'), $version);
@@ -525,7 +533,7 @@ final readonly class Issuing implements Deadlines, Endpoints
     private function ensureSpendable(mixed $id, ?string $account): void
     {
         $id = is_string($id) ? $id : '';
-        $from = $this->library->record(Treasury::ACCOUNT, $id, $account) ?? throw StripeError::noSuch(400, 'financial account', $id, 'financial_account');
+        $from = $this->library->record(Treasury::ACCOUNT, $id, $account) ?? throw StripeError::noSuch(400, 'financial_account', $id, 'financial_account');
         if ($from->text('status') !== 'open' || ($from->map('_features')['card_issuing'] ?? null) !== 'active') {
             throw StripeError::rule("The financial account {$id} has to be open and needs the feature card_issuing for this.", 'financial_account');
         }
@@ -583,7 +591,7 @@ final readonly class Issuing implements Deadlines, Endpoints
 
             return $isPhysical ? ($design ?? $this->plainDesign($account))->id : null;
         }
-        $design = $this->library->record(self::DESIGN, $id, $account) ?? throw StripeError::noSuch(404, 'personalization design', $id, 'personalization_design');
+        $design = $this->library->record(self::DESIGN, $id, $account) ?? throw StripeError::noSuch(404, 'issuing personalization design', $id, 'personalization_design');
         if (! in_array($design->text('status'), ['active', 'review'], true)) {
             throw StripeError::rule("Personalization design `{$id}` is {$design->text('status')}. Only active or in review personalization designs can be used to create cards.");
         }
@@ -613,8 +621,15 @@ final readonly class Issuing implements Deadlines, Endpoints
         if (! is_array($given)) {
             return $isPhysical ? throw StripeError::missingParameter('shipping') : null;
         }
+        $country = self::given($given, 'address')['country'] ?? null;
+        if (is_string($country)) {
+            OtherValueRules::ensureCountry($country, 'shipping[address][country]');
+        }
+        if ($country === 'US' && Tax::stateCode(is_string($state = self::given($given, 'address')['state'] ?? null) ? $state : '') === null) {
+            throw StripeError::rule('Invalid US state or province', 'shipping[address]');
+        }
         if (! $isPhysical) {
-            throw StripeError::rule('A virtual card is not shipped.', 'shipping');
+            throw StripeError::rule('You cannot specify the shipping parameter when creating virtual cards.', 'shipping');
         }
 
         $service = is_string($given['service'] ?? null) ? $given['service'] : 'standard';
@@ -625,6 +640,9 @@ final readonly class Issuing implements Deadlines, Endpoints
         }
         if ($service === 'standard' && ($given['require_signature'] ?? false) === true) {
             throw StripeError::rule("Signature requirement is not supported for 'standard'. Please use \"express\" or \"priority\" if you want signature upon delivery.");
+        }
+        if ($service === 'standard' && ($given['type'] ?? null) === 'bulk') {
+            $carrier = 'fedex'; // Checked in Stripe test mode on 2027-01-01.
         }
         $mode = self::given($given, 'address_validation')['mode'] ?? ($version->isBefore(ApiVersion::September2024) ? 'normalization_only' : 'validation_and_normalization'); // Checked in Stripe test mode on 2026-12-31.
 
@@ -658,7 +676,7 @@ final readonly class Issuing implements Deadlines, Endpoints
         [$next, $from] = self::DELIVERY[$step];
         $shipping = $card->map('shipping');
         if (! in_array($shipping['status'] ?? null, $from, true)) {
-            throw StripeError::rule("The delivery of this card cannot become {$next}. That needs the status ".implode(' or ', $from).'.');
+            throw StripeError::rule('The provided shipping status is unavailable to this card. To see which shipping status values are supported, refer to our `api documentation` here: https://stripe.com/docs/api/issuing/cards/object#issuing_card_object-shipping-status.');
         }
         $before = clone $card;
         $card->values['shipping'] = [...$shipping, 'status' => $next] + match ($step) {
@@ -797,8 +815,11 @@ final readonly class Issuing implements Deadlines, Endpoints
         foreach (['card_logo', 'carrier_text'] as $part) {
             $isMissing = array_key_exists($part, $given) ? in_array($given[$part], [null, '', []], true) : $design === null;
             if ($isMissing && ($bundle->map('features')[$part] ?? null) === 'required') {
-                throw StripeError::rule("`{$part}` is required because physical bundle `{$bundle->id}` requires it.", code: 'parameter_missing');
+                throw StripeError::rule("`{$part}` is required because physical bundle `{$bundle->id}` requires ".($part === 'card_logo' ? 'card logos' : 'carrier text').'.', code: 'parameter_missing');
             }
+        }
+        if (is_array($given['carrier_text'] ?? null) && array_filter($given['carrier_text'], is_string(...)) === []) {
+            throw StripeError::rule('At least one of `carrier_text.header_title`, `carrier_text.header_body`, `carrier_text.footer_title`, `carrier_text.footer_body` is required.', code: 'parameter_missing');
         }
         foreach (is_string($given['lookup_key'] ?? null) ? $this->library->records(self::DESIGN, $account) : [] as $other) {
             if ($other->id !== $design?->id && $other->text('lookup_key') === $given['lookup_key']) {

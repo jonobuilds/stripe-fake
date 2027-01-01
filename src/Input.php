@@ -113,9 +113,12 @@ final class Input
                 return isset($type['?']) ? null : throw StripeError::emptyParameter($name);
             }
 
-            return is_array($value) ? self::object($type, $value, $name, $request) : throw StripeError::notAnObject($name);
+            return is_array($value) ? self::object($type, $value, $name, $request) : throw StripeError::notAnObject($name, isset($type['*']));
         }
         $type = is_string($type) ? $type : 'x';
+        if ($type[0] === 'm' && is_string($value) && $value !== '') {
+            throw StripeError::notMetadata($name);
+        }
         if ($type === 'x' || ($type[0] === 'm' && is_array($value))) {
             return $value;
         }
@@ -124,22 +127,29 @@ final class Input
         }
         if ($value === '') {
             // An update takes it for any text, whatever the specification says. Checked in Stripe test mode on 2026-12-28.
-            $isUpdate = $type[0] === 's' && preg_match('#^/v1/([a-z_/]+|accounts/[^/]+/persons)/[^/]+$#', $request->path) === 1;
+            $isUpdate = $type[0] === 's' && ! str_starts_with($request->path, '/v1/terminal/configurations/') && preg_match('#^/v1/([a-z_/]+|accounts/[^/]+/(?:persons|external_accounts))/[^/]+$#', $request->path) === 1 && ! Specification::isEndpoint("POST {$request->path}");
 
             $isCleared = $isUpdate || ($request->path === '/v1/subscription_schedules' && str_ends_with($name, '[default_payment_method]')); // The card of a schedule too. Checked in Stripe test mode on 2027-01-01.
 
-            return $isCleared || str_contains(explode(':', $type)[0], '?') ? null : throw StripeError::emptyParameter($name);
+            $isCleared = $isCleared || (preg_match('#^/v1/accounts/[^/]+/persons$#', $request->path) === 1 && AccountValueRules::canBeEmpty($name)) || ($request->path === '/v1/transfers' && $name === 'description');
+
+            return $isCleared || ($name === 'limit' && $request->method === 'GET') || str_contains(explode(':', $type)[0], '?') ? null : throw match ($type[0]) { // Checked in Stripe test mode on 2027-01-01.
+                'i' => StripeError::notAnInteger($name, ''),
+                'd' => StripeError::notANumber($name, ''),
+                'b' => StripeError::notABoolean($name, ''),
+                default => StripeError::emptyParameter($name),
+            };
         }
 
         return match ($type[0]) {
-            'i' => preg_match('/^-?[0-9]{1,18}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($name),
-            'd' => is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name),
+            'i' => preg_match('/^-?[0-9]{1,18}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger($name, $value),
+            'd' => is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name, $value),
             'b' => match ($value) {
                 'true' => true,
                 'false' => false,
-                default => throw StripeError::notABoolean($name),
+                default => throw StripeError::notABoolean($name, $value),
             },
-            'e' => in_array($value, explode('|', explode(':', $type, 2)[1] ?? ''), true) ? $value : throw StripeError::refusedValue("{$name} cannot be {$value}.", $name),
+            'e' => in_array($value, $allowed = explode('|', explode(':', $type, 2)[1] ?? ''), true) ? $value : throw StripeError::notOneOf($name, $allowed),
             default => $value,
         };
     }

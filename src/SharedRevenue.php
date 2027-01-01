@@ -86,7 +86,7 @@ final readonly class SharedRevenue
         if ($value === '' || $value === null) {
             return null;
         }
-        $percent = is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name);
+        $percent = is_numeric($value) ? $value + 0 : throw StripeError::notANumber($name, is_string($value) ? $value : '');
 
         if ($percent > 100) { // Checked in Stripe test mode on 2026-12-30.
             throw StripeError::outOfRange($name, 0, 100);

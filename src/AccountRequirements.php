@@ -28,6 +28,51 @@ final class AccountRequirements
         'ssn_last_4' => 'ssn_last_4_provided', 'tax_id' => 'tax_id_provided',
     ];
 
+    private const OWNERS = ['owners.address' => 'city line1 postal_code state', 'owners.dob' => 'day month year', 'owners' => 'ssn_last_4', 'representative.relationship' => 'executive'];
+
+    private const COMPANY_IN_EUROPE = ['company.registration_date' => 'day month year', 'company' => 'vat_id', 'representative' => 'id_number'];
+
+    private const REVENUE = ['business_profile.annual_revenue' => 'amount currency fiscal_year_end', 'business_profile' => 'estimated_worker_count', 'settings.card_issuing.tos_acceptance' => 'date ip'];
+
+    private const TREASURY = ['settings.treasury.tos_acceptance' => 'date ip'];
+
+    /**
+     * What Stripe asks for only because of one capability, which does not keep the others from working.
+     * Checked in Stripe test mode on 2027-01-01 with accounts in the United States, Great Britain, Germany, France, Australia and Japan.
+     *
+     * @var array<string, array{individual?: Paths, company?: Paths, later?: Paths}> Of 'later', only an individual is asked.
+     */
+    private const EXTRA = [
+        'afterpay_clearpay_payments' => ['individual' => ['business_profile' => 'support_email support_phone'], 'company' => ['business_profile' => 'support_email support_phone', 'representative.relationship' => 'executive']],
+        'app_distribution' => ['individual' => ['business_profile' => 'name']],
+        'au_becs_debit_payments' => ['company' => ['representative.relationship' => 'executive']],
+        'bacs_debit_payments' => ['individual' => ['business_profile' => 'support_email'], 'company' => ['business_profile' => 'support_email']],
+        'bizum_payments' => ['individual' => ['individual' => 'id_number']],
+        'card_issuing' => ['individual' => self::REVENUE, 'company' => self::REVENUE + self::OWNERS],
+        'p24_payments' => ['later' => ['company' => 'vat_id']],
+        'scalapay_payments' => ['later' => ['company' => 'vat_id']],
+        'treasury' => ['individual' => self::TREASURY, 'company' => self::TREASURY + ['business_profile' => 'name', 'owners' => 'phone ssn_last_4', 'owners.relationship' => 'percent_ownership title'] + self::OWNERS],
+        'vipps_payments' => ['individual' => ['company.address' => 'city line1 postal_code']],
+    ];
+
+    /** The same for accounts in Germany alone. */
+    private const EXTRA_IN_GERMANY = [
+        'bank_transfer_payments' => ['individual' => ['individual' => 'id_number'], 'company' => self::COMPANY_IN_EUROPE],
+        'sepa_bank_transfer_payments' => ['individual' => ['individual' => 'id_number'], 'company' => self::COMPANY_IN_EUROPE],
+    ];
+
+    /** Forms for the tax office in the United States. These work at once, whatever is still missing. */
+    private const TAX_FORMS = [
+        'tax_reporting_us_1099_k' => [
+            'individual' => ['individual.address' => 'city line1 postal_code state', 'individual' => 'first_name id_number last_name'],
+            'company' => ['company.address' => 'city line1 postal_code state', 'company' => 'name tax_id'],
+        ],
+        'tax_reporting_us_1099_misc' => [
+            'individual' => ['individual.address' => 'city line1 postal_code state'],
+            'company' => ['company.address' => 'city line1 postal_code state'],
+        ],
+    ];
+
     private const PEOPLE = ['directors' => 'director', 'executives' => 'executive', 'owners' => 'owner', 'representative' => 'representative'];
 
     /** Stripe did not make an account in these for a platform in the United States, so they get the list of most of Europe. */
@@ -58,17 +103,39 @@ final class AccountRequirements
         ];
     }
 
+    /** @return Need What it needs for all that it asked for, of which the part that only one capability needs does not keep the account from working. */
+    public function ofEverything(): array
+    {
+        $need = $this->ofAccount();
+        foreach ($this->capabilities as $name) {
+            $extra = $this->filled($this->extra($name));
+            $need = ['due' => self::sorted([...$need['due'], ...$extra['due']]), 'later' => self::sorted([...$need['later'], ...$extra['later']])] + $need;
+        }
+
+        return $need;
+    }
+
     /** @return Need The money can go out later, so a capability needs no bank account. */
     public function ofCapability(string $name): array
     {
+        if ($this->isTaxForm($name)) {
+            return $this->filled($this->extra($name));
+        }
         $wanted = $this->wanted($this->kind($name));
         if ($this->isSimple($name) && $this->takesPayments()) {
             $wanted['alternatives'] = [[['business_profile' => 'url'], ['business_profile' => 'product_description']]];
         }
         $need = $this->filled($wanted);
         $need['alternatives'] = $this->isSimple($name) ? [] : $need['alternatives'];
+        $extra = $this->filled($this->extra($name));
+        $need = ['due' => self::sorted([...$need['due'], ...$extra['due']]), 'later' => self::sorted([...$need['later'], ...$extra['later']])] + $need;
 
         return ['due' => array_values(array_diff($need['due'], ['external_account'])), 'later' => array_values(array_diff($need['later'], ['external_account']))] + $need;
+    }
+
+    public function isTaxForm(string $name): bool
+    {
+        return isset(self::TAX_FORMS[$name]);
     }
 
     /** Whether an account in the United States only gets transfers. Stripe asks for little then, and looks at it at once. */
@@ -110,9 +177,30 @@ final class AccountRequirements
         return $read;
     }
 
+    /** @return Wanted */
+    private function extra(string $name): array
+    {
+        $extra = self::TAX_FORMS[$name] ?? self::EXTRA[$name] ?? ($this->account->text('country') === 'DE' ? self::EXTRA_IN_GERMANY[$name] ?? [] : []);
+        $type = $this->account->text('business_type');
+        $due = $extra[$type === 'individual' ? 'individual' : 'company'] ?? [];
+        if ($type === null) { // Before that, Stripe cannot know which people it has to ask for.
+            $due = array_filter($due, fn (string $inside): bool => preg_match('/^(business_profile|settings)\b/', $inside) === 1, ARRAY_FILTER_USE_KEY);
+        }
+
+        if ($name === 'vipps_payments' && isset($due['company.address'])) {
+            $due = match ($this->account->text('country')) {
+                'US', 'AU' => ['company.address' => 'city line1 postal_code state'],
+                'JP' => array_fill_keys(['company.address_kana', 'company.address_kanji'], 'city line1 postal_code state town'),
+                default => $due,
+            };
+        }
+
+        return ['due' => $due, 'later' => $type === 'individual' ? $extra['later'] ?? [] : [], 'alternatives' => []];
+    }
+
     private function takesPayments(): bool
     {
-        return array_filter($this->capabilities, fn (string $name): bool => ! $this->isSimple($name)) !== [];
+        return array_filter($this->capabilities, fn (string $name): bool => ! $this->isSimple($name) && ! $this->isTaxForm($name)) !== [];
     }
 
     private function kind(string $capability): string

@@ -109,7 +109,7 @@ it('saves a card on a reader for later', function () {
     $customer = stripe()->customers->create()->id;
     $payment = inPerson(['customer' => $customer, 'setup_future_usage' => 'off_session']);
     $process = fn (array $config = []) => onReader($reader, 'process_payment_intent', ['payment_intent' => $payment] + $config);
-    expect($process)->toThrow(InvalidRequestException::class, 'needs allow_redisplay');
+    expect($process)->toThrow(InvalidRequestException::class, 'You must specify `allow_redisplay`');
     $process(['process_config' => ['allow_redisplay' => 'limited']]);
     $this->fake->reader($reader)->presentsCard();
 
@@ -307,7 +307,7 @@ it('takes a card number that is typed in on a reader', function () {
     $reader = till();
     $payment = stripe()->paymentIntents->create(['amount' => 1000, 'currency' => 'gbp', ...methodTypes('card')])->id;
     $process = fn (array $config = []) => onReader($reader, 'process_payment_intent', ['payment_intent' => $payment] + $config);
-    expect($process)->toThrow(InvalidRequestException::class, 'card_present');
+    expect($process)->toThrow(InvalidRequestException::class, 'must accept an in-person payment method');
     $process(['process_config' => ['moto' => true]]);
     expect(fn () => $this->fake->reader($reader)->presentsCard())->toThrow(StripeFakeException::class, 'process_config[moto]')
         ->and($this->fake->reader($reader)->typesCard('4000000000000002')->type)->toBe('terminal.reader.action_failed');

@@ -76,11 +76,15 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             $routes += (new Resource(
                 $this->library, $this->events, "treasury.{$flow}", self::PATH."/{$flow}s", $prefix, 'id',
                 create: fn (array $given): array => $given, without: ['create'], called: str_replace('_', ' ', $flow),
-                filters: ['financial_account' => 'financial_account', 'status' => 'status', 'customer' => 'customer', 'linked_flows' => 'linked_flows', 'received_credit' => 'received_credit', 'received_debit' => 'received_debit'],
+                filters: ['financial_account' => 'financial_account', 'status' => 'status', 'customer' => 'customer', 'linked_flows' => 'linked_flows', 'received_credit' => 'received_credit', 'received_debit' => 'received_debit', 'resolution' => ''],
+                isListed: fn (array $shown, array $given): bool => ! isset($given['resolution'])
+                    || (is_array($shown['linked_flows'] ?? null) && isset($shown['linked_flows']['issuing_dispute']) && $shown['status'] === ($given['resolution'] === 'won' ? 'succeeded' : 'failed')),
             ))->routes();
         }
+        $routes = $this->treasury->checked($routes);
         $on = fn (string $flow, string $path, string $endpoint, Closure $do): array => ["POST {$path}/{$flow}s/{id}{$endpoint}" => function (RecordedRequest $request, ApiVersion $version, string $id) use ($flow, $path, $endpoint, $do): Response {
             $given = Input::read($request, $version, "POST {$path}/{$flow}s/{id}{$endpoint}");
+            TreasuryRules::ensureOneNetwork($request);
             $record = $this->library->record("treasury.{$flow}", $id, $request->account()) ?? throw StripeError::noSuch(404, str_replace('_', ' ', $flow), $id, 'id');
             $do($record, $given);
 
@@ -144,18 +148,25 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
      */
     private function send(RecordedRequest $request, ApiVersion $version, string $flow): Response
     {
+        TreasuryRules::ensureOneDestination($request, $flow === self::PAYMENT);
         $given = Input::read($request, $version, 'POST '.self::PATH."/{$flow}s");
+        if (is_string($given['customer'] ?? null) && $this->library->find('customer', $given['customer'], $request->account()) === null) {
+            throw StripeError::noSuchCustomer($given['customer'], 400, 'customer');
+        }
         [$account, $amount] = $this->start($given, $request);
+        TreasuryRules::ensureDestination($given, $flow === self::PAYMENT);
         $data = is_array($given['destination_payment_method_data'] ?? null) ? $given['destination_payment_method_data'] : null;
         $method = is_string($given['destination_payment_method'] ?? null) ? $given['destination_payment_method'] : null;
-        if (($data === null) === ($method === null)) {
-            throw StripeError::rule('Send either destination_payment_method or destination_payment_method_data.', $data === null ? null : 'destination_payment_method');
-        }
         $options = is_array($given['destination_payment_method_options'] ?? null) ? $given['destination_payment_method_options'] : [];
         $network = is_array($options['us_bank_account'] ?? null) && is_string($options['us_bank_account']['network'] ?? null) ? $options['us_bank_account']['network'] : 'ach';
         $target = null;
         if (is_string($data['financial_account'] ?? null)) {
-            $target = $this->library->onAnyAccount(Treasury::ACCOUNT, $data['financial_account']) ?? throw StripeError::noSuch(400, 'destination', $data['financial_account'], 'destination_payment_method_data[financial_account]');
+            $target = $this->library->onAnyAccount(Treasury::ACCOUNT, $data['financial_account']);
+            if ($target === null || ($flow === self::TRANSFER && $target->account !== $account->account)) {
+                throw $flow === self::PAYMENT
+                    ? StripeError::noSuch(400, 'destination', $data['financial_account'], 'destination_payment_method_data[financial_account]')
+                    : StripeError::rule('The destination financial account was not found on the connected account. If you are attempting to transfer funds between accounts, use Outbound Payments.');
+            }
             if ($target === $account) {
                 throw StripeError::rule("The destination FinancialAccount ({$target->id}) must be different from the source FinancialAccount ({$account->id}).");
             }
@@ -175,15 +186,21 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             }
             [$details, $result] = $data === null ? $this->method((string) $method, $request->account(), $network, 'destination_payment_method') : $this->bank($data, $network);
         }
+        if ($target !== null && $flow === self::TRANSFER && $target->text('status') === 'open' && ! isset($target->map('_features')['intra_stripe_flows'])) {
+            $this->treasury->ensureFeature($target, 'intra_stripe_flows');
+        }
         $this->treasury->ensureFeature($account, $target === null ? "{$flow}s.{$network}" : 'intra_stripe_flows', 'outbound_flows');
         if ($amount > $this->treasury->cash($account)) {
-            throw StripeError::rule("The financial account {$account->id} does not have this much money.", $flow === self::PAYMENT ? 'amount' : null);
+            $asked = '$'.number_format($amount / 100, 2).' usd';
+            throw $flow === self::PAYMENT
+                ? StripeError::rule("Insufficient available balance to create an OutboundPayment of this amount {$asked}.", 'amount')
+                : StripeError::rule("Insufficient available balance to create an OutboundTransfer of this amount ({$asked}).");
         }
         if ($network === 'ach' && is_string($given['statement_descriptor'] ?? null) && strlen($given['statement_descriptor']) > 10) {
             throw StripeError::rule('Statement descriptor must be at most 10 characters long for `ach`.', 'statement_descriptor');
         }
         if (is_array($user = $given['end_user_details'] ?? null) && ($user['present'] ?? false) === true && ! isset($user['ip_address'])) {
-            throw StripeError::missingParameter('end_user_details[ip_address]');
+            throw StripeError::rule("You must provide the end user's IP address when making requests on behalf of them.", 'end_user_details[ip_address]', 'parameter_missing');
         }
 
         $id = Id::make(self::IDS[$flow]);
@@ -248,12 +265,15 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     private function track(Record $out, mixed $details): void
     {
         if (! in_array($out->text('status'), ['posted', 'returned'], true)) {
-            throw StripeError::rule("The tracking details can only change once it is `posted` or `returned`. This is `{$out->text('status')}`.");
+            $called = self::called($out);
+            throw StripeError::rule("Cannot update tracking details on an {$called} in the `{$out->text('status')}` state. Tracking details can only be updated when an {$called} is in the following states: "
+                .'`pending` (when the `cancelable` parameter is `false`), `posted`, or `returned`.');
         }
         $method = $out->map('destination_payment_method_details');
         $network = is_array($method['us_bank_account'] ?? null) ? $method['us_bank_account']['network'] ?? null : null;
         if (! is_array($details) || $details['type'] !== $network) {
-            throw StripeError::rule('The type of the tracking details has to be the network of the money, which is '.(is_string($network) ? $network : 'stripe').'.');
+            $type = is_array($details) && is_string($details['type'] ?? null) ? $details['type'] : '';
+            throw StripeError::rule("Tracking details type `{$type}` must match the transaction's bank account network `".(is_string($network) ? $network : 'stripe').'`.');
         }
         $this->alter($out, ['tracking_details' => $details], 'tracking_details_updated');
     }
@@ -274,7 +294,7 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
             if ($out->text('status') === 'canceled') { // Once more does nothing. Checked in Stripe test mode on 2026-12-31.
                 return;
             }
-            throw StripeError::rule('This is not cancelable. Only those with `cancelable=true` may be canceled.');
+            throw StripeError::rule('The '.self::called($out).' is not cancelable. Only '.self::called($out).'s with `cancelable=true` may be canceled.');
         }
         self::ensure($out, 'processing', $status);
         $amount = $out->number('amount');
@@ -394,10 +414,14 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     private function receive(RecordedRequest $request, ApiVersion $version, string $flow): Response
     {
         $given = Input::read($request, $version, 'POST '.self::HELPERS."/{$flow}s");
-        if (is_int($given['amount'] ?? null) && $given['amount'] < 1) {
-            throw StripeError::rule('This value must be greater than or equal to 1.', 'amount', 'parameter_invalid_integer');
+        if (is_string($given['currency'] ?? null)) {
+            Currencies::ensure($given['currency'], 'currency');
         }
-        if (is_string($given['currency'] ?? null) && $given['currency'] !== 'usd') {
+        $from = $given['initiating_payment_method_details'] ?? null;
+        if (is_array($from) && ! isset($from['us_bank_account'])) {
+            throw StripeError::rule("You must provide a value for 'initiating_payment_method_details[us_bank_account]'.");
+        }
+        if (is_string($given['currency'] ?? null) && strtolower($given['currency']) !== 'usd') {
             throw StripeError::rule("{$given['currency']} is not a valid currency here. USD is the only currently-supported currency.", 'currency');
         }
         $amount = self::amount($given);
@@ -580,7 +604,8 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     {
         $given = Input::read($request, $version, 'POST '.self::PATH.($flow === self::CREDIT ? '/credit_reversals' : '/debit_reversals'));
         $id = is_string($given[$flow] ?? null) ? $given[$flow] : '';
-        $record = $this->library->record("treasury.{$flow}", $id, $request->account()) ?? throw StripeError::noSuch(404, $flow, $id, null);
+        $record = $this->library->record("treasury.{$flow}", $id, $request->account())
+            ?? throw ($flow === self::DEBIT ? StripeError::rule("This received_debit {$id} does not exist.") : StripeError::noSuch(404, $flow, $id, null));
         $details = $record->map('reversal_details');
         $deadline = $details['deadline'] ?? null;
         $reason = is_int($deadline) && $deadline <= Clock::now() ? 'deadline_passed' : $details['restricted_reason'] ?? null;
@@ -703,8 +728,10 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
         if ($amount < 1) {
             throw StripeError::rule('You must provide an amount greater than 0.', 'amount');
         }
-        if (strtolower(is_string($given['currency'] ?? null) ? $given['currency'] : '') !== 'usd') {
-            throw StripeError::rule('Only usd is supported here.');
+        $currency = is_string($given['currency'] ?? null) ? $given['currency'] : '';
+        Currencies::ensure($currency, 'currency');
+        if (strtolower($currency) !== 'usd') {
+            throw StripeError::rule("Currently the {$currency} currency is not supported. Only usd for `us_bank_account` payment method type is supported.");
         }
 
         return $amount;
@@ -737,21 +764,18 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     private function bank(array $data, string $network): array
     {
         $bank = is_array($data['us_bank_account'] ?? null) ? $data['us_bank_account'] : [];
-        foreach (['account_number', 'routing_number'] as $name) {
-            if (! is_string($bank[$name] ?? null)) {
-                throw StripeError::missingParameter("destination_payment_method_data[us_bank_account][{$name}]");
-            }
-        }
         $billing = self::billing($data['billing_details'] ?? []);
-        if ($billing['name'] === null) {
-            throw StripeError::missingParameter('destination_payment_method_data[billing_details][name]');
+        if ($network === 'us_domestic_wire') {
+            TreasuryRules::ensureWireAddress($billing);
         }
         $result = null;
         foreach (self::BANKS as [$number, $what]) {
             $result = $number === $bank['account_number'] ? $what : $result;
         }
 
-        return [self::details($bank['account_number'], $bank['routing_number'], $billing, $network, $bank), $result];
+        $words = array_filter($bank, is_string(...));
+
+        return [self::details($words['account_number'] ?? '', $words['routing_number'] ?? '', $billing, $network, $bank), $result];
     }
 
     /**
@@ -831,7 +855,14 @@ final readonly class TreasuryFlows implements Deadlines, Endpoints
     {
         $now = $record->text('status');
         if ($now !== $status) {
-            throw StripeError::rule('This '.str_replace('_', ' ', self::flow($record))." is {$now}, so it cannot be {$next}. That needs the status {$status}.");
+            $called = self::called($record);
+            throw StripeError::rule("A {$now} {$called} cannot be {$next}. Please see the {$called} states documentation for allowed {$called} transitions.");
         }
+    }
+
+    /** Such as OutboundPayment. */
+    private static function called(Record $record): string
+    {
+        return str_replace('_', '', ucwords(self::flow($record), '_'));
     }
 }

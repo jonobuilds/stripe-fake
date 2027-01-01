@@ -43,6 +43,12 @@ function payFrom(string $account, int $amount, array $params = []): StripeObject
     return stripe()->treasury->outboundPayments->create($params + ['financial_account' => $account, 'amount' => $amount, 'currency' => 'usd', 'customer' => stripe()->customers->create()->id, 'destination_payment_method' => 'pm_usBankAccount']);
 }
 
+/** @param  array<string, mixed>  $params  Without a saved bank account. */
+function payBank(string $account, int $amount, array $params): StripeObject
+{
+    return stripe()->treasury->outboundPayments->create($params + ['financial_account' => $account, 'amount' => $amount, 'currency' => 'usd']);
+}
+
 /** Moves money to another financial account of the same owner. */
 function transferTo(string $to, string $from, int $amount): StripeObject
 {
@@ -153,8 +159,9 @@ it('lets the test bank accounts decide when time passes', function (string $meth
 
 it('pays a bank account that the request describes', function () {
     $account = vault(5000);
-    $payment = payFrom($account, 1000, ['destination_payment_method' => null, 'destination_payment_method_options' => ['us_bank_account' => ['network' => 'us_domestic_wire']], 'destination_payment_method_data' => [
-        'type' => 'us_bank_account', 'billing_details' => ['name' => 'Sam'], 'us_bank_account' => ['account_number' => '000111111113', 'routing_number' => '110000000', 'account_holder_type' => 'company'],
+    $payment = payBank($account, 1000, ['destination_payment_method_options' => ['us_bank_account' => ['network' => 'us_domestic_wire']], 'destination_payment_method_data' => [
+        'type' => 'us_bank_account', 'us_bank_account' => ['account_number' => '000111111113', 'routing_number' => '110000000', 'account_holder_type' => 'company'],
+        'billing_details' => ['name' => 'Sam', 'address' => ['line1' => 'Main Street 1', 'city' => 'San Francisco', 'state' => 'CA', 'postal_code' => '94111', 'country' => 'US']],
     ]]);
     expect($payment->destination_payment_method_details->us_bank_account->last4)->toBe('1113')
         ->and($payment->destination_payment_method_details->us_bank_account->network)->toBe('us_domestic_wire');
@@ -184,11 +191,11 @@ it('pays another financial account at once', function () {
 it('adds the number of a payment once it is on its way', function () {
     $payment = payFrom(vault(5000), 100);
     $track = fn (string $type, array $number) => treasury("outbound_payments/{$payment->id}", ['tracking_details' => ['type' => $type, $type => $number]]);
-    expect(fn () => $track('ach', ['trace_id' => '1234']))->toThrow(InvalidRequestException::class, 'This is `processing`');
+    expect(fn () => $track('ach', ['trace_id' => '1234']))->toThrow(InvalidRequestException::class, 'in the `processing` state');
 
     treasury("outbound_payments/{$payment->id}/post");
     expect($track('ach', ['trace_id' => '1234'])->tracking_details->ach->trace_id)->toBe('1234')
-        ->and(fn () => $track('us_domestic_wire', ['imad' => '1']))->toThrow(InvalidRequestException::class, 'which is ach');
+        ->and(fn () => $track('us_domestic_wire', ['imad' => '1']))->toThrow(InvalidRequestException::class, 'bank account network `ach`');
 })->skip(! Version::has('Treasury\OutboundPayment', 'cancel') || Version::isBefore('2024-06-20'), 'No tracking details before 2024-06-20.');
 
 it('brings money from a bank account', function () {
@@ -244,8 +251,8 @@ it('fails a debit without enough money', function () {
 it('refuses what Stripe does not allow', function (Closure $do, string $problem) {
     expect(fn () => $do(vault(100)))->toThrow(InvalidRequestException::class, $problem);
 })->with([
-    'too much money' => [fn (string $account) => payFrom($account, 101), 'does not have this much money'],
-    'another currency' => [fn (string $account) => payFrom($account, 1, ['currency' => 'gbp']), 'Only usd'],
+    'too much money' => [fn (string $account) => payFrom($account, 101), 'create an OutboundPayment of this amount $1.01 usd.'],
+    'another currency' => [fn (string $account) => payFrom($account, 1, ['currency' => 'gbp']), 'the gbp currency is not supported'],
     'a card' => [fn (string $account) => payFrom($account, 1, ['destination_payment_method' => stripe()->paymentMethods->create(['type' => 'card', 'card' => ['token' => 'tok_visa']])->id]), 'US bank accounts only'],
     'an unknown bank account' => [fn (string $account) => payFrom($account, 1, ['destination_payment_method' => 'pm_nope']), 'pm_nope'],
     'a feature that nobody asked for' => [fn (string $account) => stripe()->treasury->outboundTransfers->create(['financial_account' => $account, 'amount' => 1, 'currency' => 'usd', 'destination_payment_method' => 'pm_usBankAccount', 'destination_payment_method_options' => ['us_bank_account' => ['network' => 'us_domestic_wire']]]), 'outbound_transfers.us_domestic_wire'],
@@ -294,7 +301,7 @@ it('lists by the time at which money moved', function () {
     $ids = fn (array $by) => array_map(fn ($one) => $one->id, stripe()->treasury->transactions->all(['financial_account' => $account, 'limit' => 2] + $by)->data);
 
     expect($ids([]))->toBe([$second->transaction, $first->transaction])
-        ->and($ids(['order_by' => 'posted_at']))->toBe([$first->transaction, $second->transaction])
+        ->and($ids(['order_by' => 'posted_at', 'status' => 'posted']))->toBe([$first->transaction, $second->transaction])
         ->and(fn () => $ids(['status_transitions' => ['posted_at' => ['gt' => 0]]]))->toThrow(InvalidRequestException::class, 'order_by=posted_at')
         ->and($ids(['status' => 'posted', 'order_by' => 'posted_at', 'status_transitions' => ['posted_at' => ['gt' => 0]]]))->toHaveCount(2);
 });

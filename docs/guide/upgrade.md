@@ -58,6 +58,22 @@ Many errors have Stripe's own words, and those about something unknown no longer
 
 Checkout Sessions, payment links, configurations of the customer portal, schedules and invoices refuse what Stripe refuses. If a test fails with such an error, your application would have failed at Stripe. Correct the request. The [changelog](/reference/changelog#v0-18-0) names the most likely ones.
 
+### Connected accounts with made-up details {#connected-accounts-with-made-up-details}
+
+**Likelihood of impact: medium** if you create connected accounts with their details
+
+The details of an account and its people are checked as at Stripe, and so is whether a capability exists in the country of the account. An account without the full Stripe Dashboard has to request `transfers`:
+
+```php
+$stripe->accounts->create([
+    'type' => 'custom',
+    'capabilities' => ['card_payments' => ['requested' => true]], // [!code --]
+    'capabilities' => ['card_payments' => ['requested' => true], 'transfers' => ['requested' => true]], // [!code ++]
+]);
+```
+
+For a made-up phone number, use one that could exist, such as `+14155552671`. Stripe returns it in this form, whichever way you write it.
+
 ### Evidence of a dispute {#evidence-of-a-dispute}
 
 **Likelihood of impact: low**

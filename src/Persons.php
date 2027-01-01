@@ -22,6 +22,8 @@ final readonly class Persons implements Endpoints
     /** Stripe never gives these back, and only says that it has them. */
     private const SECRET = ['id_number' => 'id_number_provided', 'id_number_secondary' => 'id_number_secondary_provided', 'ssn_last_4' => 'ssn_last_4_provided'];
 
+    private const NOT_NEEDED = 'This person does not need to be verified to enable account capabilities';
+
     private const NOTHING_NEEDED = ['alternatives' => [], 'currently_due' => [], 'errors' => [], 'eventually_due' => [], 'past_due' => [], 'pending_verification' => []];
 
     public function __construct(private Library $library, private Events $events, private Accounts $accounts, private IdentityDocuments $documents) {}
@@ -45,6 +47,7 @@ final readonly class Persons implements Endpoints
     {
         $given = $this->read($request, $version, 'POST '.self::PATH);
         $account = $this->accounts->find($id, $request);
+        $this->ensurePossible($account, $given);
         $given = $this->documents->place($account, $given, '', $request);
         $person = null;
         $this->accounts->around($account, function () use ($account, $given, &$person): void {
@@ -70,7 +73,7 @@ final readonly class Persons implements Endpoints
             'requirements' => self::NOTHING_NEEDED,
             'ssn_last_4_provided' => false,
             'verification' => ['additional_document' => ['back' => null], 'details' => null, 'details_code' => null, 'document' => ['back' => null], 'status' => 'unverified'],
-        ], $given)));
+        ], $given, (string) $account->text('country'))));
         $this->events->record('person.created', $person);
         $this->tell($person);
 
@@ -109,8 +112,12 @@ final readonly class Persons implements Endpoints
                 array_filter(Tree::words($requirements, $list), fn (string $name): bool => str_starts_with($name, $start)),
             ));
             $person->values['requirements'] = array_map($own, array_combine($lists = ['currently_due', 'eventually_due', 'past_due', 'pending_verification'], $lists)) + self::NOTHING_NEEDED;
-            if ($isChecked !== null && $person->values['requirements']['eventually_due'] === [] && Tree::get($person->values, 'verification.status') !== 'verified') {
+            $roles = array_filter(array_diff_key($person->map('relationship'), ['percent_ownership' => 1, 'title' => 1]), fn (mixed $one): bool => $one === true);
+            if ($isChecked !== null && $roles === [] && ! $isAlone && Tree::get($person->values, 'verification.status') === 'unverified') { // Checked in Stripe test mode on 2027-01-01.
+                $person->values = Library::named(Tree::set($person->values, 'verification.details', self::NOT_NEEDED));
+            } elseif ($isChecked !== null && $person->values['requirements']['eventually_due'] === [] && Tree::get($person->values, 'verification.status') !== 'verified') {
                 $person->values = Library::named(Tree::set($person->values, 'verification.status', $isChecked ? 'verified' : 'pending'));
+                $person->values = Tree::get($person->values, 'verification.details') === self::NOT_NEEDED ? Library::named(Tree::set($person->values, 'verification.details', null)) : $person->values;
                 $person->values['id_number_provided'] = $person->is('id_number_provided') || ($isChecked && $person->is('ssn_last_4_provided')); // Stripe finds the whole number.
             }
         }
@@ -120,7 +127,7 @@ final readonly class Persons implements Endpoints
     public function change(Record $person, array $given): void
     {
         $before = clone $person;
-        $person->values = $this->changed($person->values, $given);
+        $person->values = $this->changed($person->values, $given, $this->accounts->countryOf($person->account));
         $this->events->changed('person.updated', $before, $person);
         $this->tell($person);
     }
@@ -171,12 +178,48 @@ final readonly class Persons implements Endpoints
         return null;
     }
 
+    /**
+     * What a request about a person cannot say. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @param  array<string, mixed>  $given
+     */
+    private function ensurePossible(Record $account, array $given, ?Record $person = null): void
+    {
+        AccountRules::ensureJapanese($given);
+        $agreed = Tree::map($given, 'additional_tos_acceptances.account');
+        foreach (array_filter($agreed, fn (mixed $one): bool => $one !== null) === [] ? [] : ['date', 'ip'] as $name) {
+            if (! isset($agreed[$name]) && Tree::get($person->values ?? [], "additional_tos_acceptances.account.{$name}") === null) {
+                throw StripeError::missingParameter("additional_tos_acceptances[account][{$name}]");
+            }
+        }
+        if ($person !== null && array_key_exists('dob', $given) && ! is_array($given['dob'])) {
+            throw StripeError::refusedValue('Unsetting the `dob` parameter is not supported.', 'dob');
+        }
+        if (isset($given['id_number_secondary']) && $account->text('country') === 'US') {
+            throw StripeError::refusedValue('Unexpected id_number_secondary for US.', 'id_number_secondary');
+        }
+        if (in_array('other_pacific_islander', Tree::map($given, 'us_cfpb_data.race_details.race'), true) && Tree::get($given, 'us_cfpb_data.race_details.race_other') === null) {
+            throw StripeError::refusedValue('Race must be provided in `us_cfpb_data.race_details.race_other` if `other_pacific_islander` was specified.', 'race_other');
+        }
+        if (Tree::get($given, 'relationship.authorizer') === true && $account->text('country') === 'US' && ! in_array($account->text('business_type'), [null, 'government_entity'], true)) {
+            throw StripeError::rule('The authorizer role is not supported for an account with your business type. The following business types are supported in your country: government_entity, public_corporation.');
+        }
+        $first = $this->representative($account);
+        if (Tree::get($given, 'relationship.representative') === true && $first !== null && $first->id !== $person?->id) {
+            throw StripeError::refusedValue("An account can only have one representative. To change the representative's information, update the existing representative ({$first->id}).", 'relationship[representative]');
+        }
+        if (Tree::get($given, 'relationship.legal_guardian') === true && $first === null) {
+            throw StripeError::rule('A legal guardian may not be added to the account without an existing representative.');
+        }
+    }
+
     /** @link https://docs.stripe.com/api/persons/update */
     private function update(RecordedRequest $request, ApiVersion $version, string $id, string $personId): Response
     {
         $given = $this->read($request, $version, 'POST '.self::PATH.'/{id}');
         $person = $this->find($id, $personId, $request);
         $account = $this->accounts->find($id, $request);
+        $this->ensurePossible($account, $given, $person);
         $given = $this->documents->place($account, $given, '', $request, $person);
         $this->accounts->around($account, function () use ($account, $person, $given): void {
             $this->change($person, $given);
@@ -215,10 +258,13 @@ final readonly class Persons implements Endpoints
      * @param  array<array-key, mixed>  $given
      * @return array<string, mixed>
      */
-    private function changed(array $values, array $given): array
+    private function changed(array $values, array $given, string $country): array
     {
+        if (isset($given['id_number']) && $country === 'US') { // The last four of it are those that Stripe asks for first. Checked in Stripe test mode on 2027-01-01.
+            $values['ssn_last_4_provided'] = true;
+        }
         if (isset($given['phone'])) {
-            $given['phone'] = AccountDefaults::phone($given['phone']);
+            $given['phone'] = AccountDefaults::phone($given['phone'], 'phone', $country);
         }
         foreach (self::SECRET as $name => $shown) {
             if (isset($given[$name])) {

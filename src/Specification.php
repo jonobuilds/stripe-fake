@@ -23,6 +23,8 @@ final class Specification
      * specification does not say so. Checked in Stripe test mode on 2026-12-28.
      */
     private const HIDDEN = [
+        'account' => ['groups'],
+        'account.company' => ['address_kana', 'address_kanji'], // As those of a person, only in Japan. Checked in Stripe test mode on 2027-01-01.
         'apps.secret' => ['payload'],
         'billing_portal.configuration.features.subscription_update' => ['products'],
         'card' => ['account', 'allow_redisplay', 'available_payout_methods', 'customer', 'default_for_currency', 'status'], // Stripe leaves these out of a token. Checked in Stripe test mode on 2026-12-29.
@@ -36,6 +38,7 @@ final class Specification
         'identity.verification_report.id_number' => ['dob', 'id_number'],
         'identity.verification_session' => ['provided_details', 'verified_outputs'],
         'identity.verification_session.verified_outputs' => ['dob', 'id_number'],
+        'person' => ['address_kana', 'address_kanji'],
         'invoice.customer_shipping' => ['carrier', 'tracking_number'],
         'invoice.shipping_details' => ['carrier', 'tracking_number'],
         'invoice' => ['amount_paid_off_stripe', 'confirmation_secret', 'payments'],
@@ -65,6 +68,9 @@ final class Specification
         'treasury.transaction' => ['entries', 'flow_details'],
         'treasury.transaction_entry' => ['flow_details'],
     ];
+
+    /** Hidden until a business or a person in Japan has them. */
+    private const JAPANESE = ['address_kana' => true, 'address_kanji' => true];
 
     /** Parts of which Stripe shows more than the specification of an older API version lists. Checked in Stripe test mode on 2026-12-28 with 2023-08-16, and on 2026-12-30. */
     private const ALWAYS_WHOLE = ['charge.payment_method_details.card.three_d_secure', 'mandate.payment_method_details.card', 'payment_intent.amount_details'];
@@ -112,6 +118,8 @@ final class Specification
         if (isset($values['fraud_challenges'])) { // Stripe only shows them once there is one.
             $hidden = array_diff($hidden, ['fraud_challenges']);
         }
+
+        $hidden = array_filter($hidden, fn (string $name): bool => ! isset(self::JAPANESE[$name], $values[$name]));
 
         return self::filled(array_diff_key(self::fields($kind, $version), array_flip($hidden)), $values, $version, $kind);
     }
@@ -179,7 +187,7 @@ final class Specification
         if ($endpoint === 'POST /v1/files' && is_string($all['purpose'] ?? null)) { // Only the reference has the logo of a card. Checked in Stripe test mode on 2026-12-31.
             $all['purpose'] .= '|issuing_logo';
         }
-        if ($endpoint === 'GET /v1/treasury/transactions') { // Stripe lists those of all accounts without it. Checked in Stripe test mode on 2026-12-31.
+        if (str_starts_with($endpoint, 'GET /v1/treasury/')) { // Stripe lists those of all accounts without it. Checked in Stripe test mode on 2027-01-01.
             unset($all['!']);
         }
 
@@ -423,7 +431,7 @@ final class Specification
      */
     private static function hiddenIn(string $of, array $values): array
     {
-        $hidden = array_flip(self::HIDDEN[$of] ?? []);
+        $hidden = array_diff_key(array_flip(self::HIDDEN[$of] ?? []), array_intersect_key(self::JAPANESE, array_filter($values, is_array(...))));
 
         return isset($values['credit_balance_transaction']) ? array_diff_key($hidden, ['credit_balance_transaction' => 0]) : $hidden; // Of billing credits, once an invoice is final.
     }

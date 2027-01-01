@@ -431,7 +431,8 @@ final class Accounts implements Deadlines, Endpoints
         $country = is_string($given['country'] ?? null) ? $given['country'] : 'US';
         $type = is_string($given['type'] ?? null) ? $given['type'] : (isset($given['controller']) ? 'none' : 'standard');
         $account = new Record('account', $id ?? 'acct_'.substr(Id::make(''), 1, 16), $owner);
-        $account->values = $this->fields($country, $type);
+        $account->values = $this->fields($country, $type === 'none' && Tree::get($given, 'controller.requirement_collection') === 'application' ? 'custom' : $type);
+        $account->values['type'] = $type;
         $account->values['metadata'] = [];
         $account->values['has_no_country'] = ! isset($given['country']);
         $account->values['external_accounts'] = new Contents(fn (): array => ExternalAccounts::listed($this->library, $account->id), self::PATH."/{$account->id}/external_accounts");
@@ -484,6 +485,8 @@ final class Accounts implements Deadlines, Endpoints
         }
         $this->documents->place($account, array_intersect_key($given, ['documents' => 1]), '', $request);
         unset($given['documents']);
+        $this->ensureCapabilities($account, Tree::map($given, 'capabilities'), is_string($given['business_type'] ?? null) ? $given['business_type'] : $account->text('business_type'));
+        $given = self::withPhones($given, (string) $account->text('country'));
         foreach (is_array($given['capabilities'] ?? null) ? $given['capabilities'] : [] as $name => $wanted) {
             $this->ask($account, (string) $name, is_array($wanted) && ($wanted['requested'] ?? null) === true);
         }
@@ -511,6 +514,46 @@ final class Accounts implements Deadlines, Endpoints
             $this->banks->replaceDefault($account, $bank, $request);
         }
         $this->refresh($account);
+    }
+
+    /**
+     * What the account has asked for, with what the request adds and takes away.
+     *
+     * @param  array<array-key, mixed>  $given
+     */
+    private function ensureCapabilities(Record $account, array $given, ?string $business): void
+    {
+        $now = $this->asks($account)->capabilities;
+        $wanted = $left = [];
+        foreach ($given as $name => $one) {
+            $isRequested = is_array($one) ? ($one['requested'] ?? null) : null;
+            $isRequested === true && $wanted[] = (string) $name;
+            $isRequested === false && $left[] = (string) $name;
+        }
+        $all = array_values(array_diff([...$now, ...$wanted], $left));
+        CapabilityRules::ensureTogether($account, $wanted, $all, $business);
+        if (in_array('transfers', $left, true) && in_array('transfers', $now, true)) {
+            CapabilityRules::ensureEnough(false, in_array('card_payments', $all, true));
+        }
+    }
+
+    /**
+     * The phone numbers of the request as Stripe keeps them.
+     *
+     * @param  array<string, mixed>  $given
+     * @return array<string, mixed>
+     */
+    private static function withPhones(array $given, string $country): array
+    {
+        foreach (['business_profile.support_phone', 'company.phone', 'individual.phone'] as $path) {
+            $number = Tree::get($given, $path);
+            $isKept = $path === 'company.phone' && $number === '0000000000'; // Stripe's test number stays as it is for a business.
+            if (is_string($number) && $number !== '' && ! $isKept) {
+                $given = Library::named(Tree::set($given, $path, AccountDefaults::phone($number, str_replace('.', '[', $path).']', $country)));
+            }
+        }
+
+        return $given;
     }
 
     /**
@@ -607,13 +650,14 @@ final class Accounts implements Deadlines, Endpoints
         $names = $asks->capabilities;
         $said = $this->said($account);
         $need = $said ?? $asks->ofAccount();
-        $isSimple = $names !== [] && array_filter($names, fn (string $name): bool => ! $asks->isSimple($name)) === [];
+        $isSimple = $names !== [] && array_filter($names, fn (string $name): bool => ! $asks->isSimple($name) && ! $asks->isTaxForm($name)) === [];
         if ($said === null) {
             $this->look($account, $need['due'] === [] && $names !== [], $isSimple);
         }
         $isReady = $need['due'] === [] && $account->is($said === null ? 'is_checked' : 'is_ready');
         $rejection = $account->text('is_rejected');
-        $requirements = $this->requirements($account, $need, $rejection ?? match (true) {
+        $all = $said ?? $asks->ofEverything();
+        $requirements = $this->requirements($account, $all, $rejection ?? match (true) {
             $isReady => null,
             array_diff($need['due'], Tree::words($account->values, 'is_checking')) !== [] => 'requirements.past_due',
             default => 'requirements.pending_verification',
@@ -650,16 +694,19 @@ final class Accounts implements Deadlines, Endpoints
         $need = $said ?? $asks->ofCapability($name);
         $rejection = $account->text('is_rejected');
         $isReady = $account->is($said === null ? 'is_checked' : 'is_ready');
+        $isTaxForm = $asks->isTaxForm($name);
+        $worksAtOnce = $isTaxForm || ($said === null && $asks->isSimple($name));
         $reason = $rejection ?? match (true) {
+            $isTaxForm => null,
             $need['due'] !== [] => 'requirements.fields_needed',
-            $isReady, ! $capability->is('requested'), $said === null && $asks->isSimple($name) => null,
+            $isReady, ! $capability->is('requested'), $worksAtOnce => null,
             default => 'requirements.pending_verification',
         };
         $capability->values['requirements'] = $said !== null && ! $capability->is('requested') ? self::NOTHING_NEEDED : $this->requirements($account, $need, $reason);
         $capability->values['status'] = match (true) {
             ! $capability->is('requested') => 'unrequested',
-            $rejection !== null, $need['due'] !== [] => 'inactive',
-            $isReady, $said === null && $asks->isSimple($name) => 'active',
+            $rejection !== null, $need['due'] !== [] && ! $isTaxForm => 'inactive',
+            $isReady, $worksAtOnce => 'active',
             default => 'pending',
         };
     }
@@ -955,7 +1002,11 @@ final class Accounts implements Deadlines, Endpoints
     /** @link https://docs.stripe.com/api/account/reject */
     private function reject(RecordedRequest $request, ApiVersion $version, string $id): Response
     {
-        $given = Input::read($request, $version, 'POST '.self::PATH.'/{id}/reject');
+        $isOld = ($request->params['reason'] ?? null) === 'fraud' && ! $version->isBefore(ApiVersion::September2026);
+        $given = Input::read($isOld ? $request->without('reason') : $request, $version, 'POST '.self::PATH.'/{id}/reject');
+        if ($isOld) { // Checked in Stripe test mode on 2027-01-01.
+            throw StripeError::refusedValue('The rejection reason must be one of fraud_payment_method_casher, fraud_payment_method_tester, fraud_no_intent_to_fulfill, fraud_other, terms_of_service, credit, other. Received `fraud`.', 'reason');
+        }
         $account = $this->find($id, $request);
         $reason = is_string($given['reason'] ?? null) ? $given['reason'] : 'other';
         if ($account->text('is_rejected') !== null) {
@@ -1047,7 +1098,7 @@ final class Accounts implements Deadlines, Endpoints
         }
 
         if (! $account->is('details_submitted')) {
-            throw StripeError::rule('The owner of this account has not finished onboarding, so there is nothing to sign in to.');
+            throw StripeError::rule('Cannot create a login link for an account that has not completed onboarding.');
         }
 
         $name = Id::make('link');
@@ -1101,6 +1152,10 @@ final class Accounts implements Deadlines, Endpoints
         $account = $this->find($id, $request);
         $this->capability($account, $name, $version);
         if (array_key_exists('requested', $given)) {
+            if ($given['requested'] === true) {
+                CapabilityRules::ensureInCountry($name, (string) $account->text('country'), 'capability');
+            }
+            $this->ensureCapabilities($account, [$name => $given], $account->text('business_type'));
             $this->around($account, function () use ($account, $name, $given): void {
                 $before = clone $account;
                 $this->ask($account, $name, $given['requested'] === true);
@@ -1157,6 +1212,16 @@ final class Accounts implements Deadlines, Endpoints
         $components = is_array($given['components'] ?? null) ? array_intersect_key($given['components'], $off) : [];
 
         $secret = Id::make('accs_secret_');
+        foreach ($off as $name => $component) { // What a component can do unless the request says otherwise. Checked in Stripe test mode on 2027-01-01.
+            $component = is_array($component) ? $component : [];
+            $isOn = (Tree::map($components, $name)['enabled'] ?? null) === true;
+            $features = [];
+            foreach (array_keys(Tree::map($component, 'features')) as $feature) {
+                $features[$feature] = in_array($feature, ['capture_payments', 'dispute_management', 'refund_management', 'smart_disputes_management'], true)
+                    || ($feature === 'external_account_collection' && ($isOn || ! in_array($name, ['balances', 'financial_account', 'payouts'], true)));
+            }
+            $off[$name] = ($features === [] ? [] : ['features' => $features]) + $component;
+        }
         $components = array_replace_recursive($off, $components);
         $this->library->add(new Record('account_session', $secret, null, ['account' => $id, 'components' => json_decode((string) json_encode($components), true), 'expires_at' => Clock::now() + 60 * 60]));
 

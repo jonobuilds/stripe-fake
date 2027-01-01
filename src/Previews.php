@@ -254,6 +254,9 @@ final readonly class Previews implements Endpoints
         }
         if ($params->has('on_behalf_of')) {
             $account = $params->isEmpty('on_behalf_of') ? null : (string) $params->string('on_behalf_of');
+            if ($account === null && $params->has('subscription_details') && ! $params->has('subscription')) { // Checked in Stripe test mode on 2027-01-01.
+                throw StripeError::refusedValue('You may only specify one of these parameters: on_behalf_of, subscription_details.', 'on_behalf_of');
+            }
             $account === null || $this->accounts->ensureExists($account, 'on_behalf_of', 'on_behalf_of');
             $preview->terms = new ConnectTerms($preview->terms->fee, $account, $preview->terms->destination, $preview->terms->amount);
         }
@@ -451,8 +454,9 @@ final readonly class Previews implements Endpoints
         }
         $subscription = $this->reduced(new Subscription($customer->id, $items[0]->price->currency, $items, $created, $trialEnd, $customer->account, $mode), $params, $details, $prefix, $version);
         $subscription->automaticTax?->ensureFits($items, $subscription->taxRates);
-        if ($start !== null && $start < $now) {
-            $subscription->beginOn($start, null);
+        $anchor = $trialEnd !== null ? null : $this->newAnchor($subscription, $details, "{$prefix}billing_cycle_anchor", $version);
+        if ($anchor !== null || ($start !== null && $start < $now)) {
+            $subscription->beginOn($start !== null && $start < $now ? $start : null, $anchor);
         }
         $this->terms->endNew($subscription, $details, $version, $prefix);
         $subscription->billingSchedules = $this->billAhead->read($subscription, $details);
@@ -468,6 +472,11 @@ final readonly class Previews implements Endpoints
 
             return Invoice::preview($subscription, $customer, 'upcoming', [...$waiting, ...$this->periods->lines($subscription, $version)], $period, isLater: true, from: $now);
         }
+        if ($anchor > $created && ! $isProrated) { // Nothing is billed before the anchor. Checked in Stripe test mode on 2027-01-01.
+            $subscription->startNextPeriod();
+
+            return Invoice::preview($subscription, $customer, 'upcoming', [...$waiting, ...$this->periods->lines($subscription, $version)], ['start' => $created, 'end' => $anchor], isLater: true, from: $now);
+        }
         $lines = $this->periods->firstLines($subscription, $isProrated, $version);
         if ($lines === []) {
             throw StripeError::nothingUpcoming();
@@ -478,6 +487,45 @@ final readonly class Previews implements Endpoints
         $preview->isRecurring = $isRecurring;
 
         return $preview;
+    }
+
+    /**
+     * The moment that the bills of a new subscription count from. It can be over, unlike that of a real one. Checked in Stripe test mode on 2027-01-01.
+     *
+     * @link https://docs.stripe.com/api/invoices/create_preview#create_create_preview-subscription_details-billing_cycle_anchor
+     */
+    private function newAnchor(Subscription $subscription, Parameters $details, string $name, ApiVersion $version): ?int
+    {
+        if (! $details->has($name)) {
+            return null;
+        }
+        $param = $details->name($name);
+        if ($version->isBefore(ApiVersion::September2026)) {
+            $value = $details->isPlain($name) ? (string) $details->string($name) : '{}';
+            if (in_array($value, ['now', 'unchanged'], true)) {
+                return null;
+            }
+            $anchor = preg_match('/^\d{1,15}$/', $value) === 1 ? (int) $value : throw StripeError::notAnInteger('billing_cycle_anchor', $value);
+        } else {
+            if ($details->isPlain($name)) {
+                throw $details->isEmpty($name) ? StripeError::emptyParameter($param) : StripeError::refusedValue('Invalid object', $param);
+            }
+            $given = $details->nested($name, ['type', 'timestamp']);
+            $isMoment = $given->choice('type', ['now', 'timestamp', 'unchanged']) === 'timestamp';
+            $anchor = $this->reader->count($given, 'timestamp');
+            if ($isMoment && $anchor === null) {
+                throw StripeError::refusedValue('Must provide `timestamp` if you provide `type=timestamp`', "{$param}[timestamp]");
+            }
+            if (! $isMoment && $anchor !== null) {
+                throw StripeError::refusedValue("The parameter `{$param}[timestamp]` is not compatible with `type={$given->string('type')}`.", "{$param}[timestamp]");
+            }
+        }
+        $last = Subscription::shortestOf($subscription->items)->price->periodEnd($subscription->created);
+        if ($anchor !== null && $anchor > $last) {
+            throw StripeError::refusedValue("billing_cycle_anchor cannot be later than next natural billing date ({$last}) for plan", 'billing_cycle_anchor');
+        }
+
+        return $anchor;
     }
 
     /** A copy with the discounts and tax rates that the request names, which nobody gets. */

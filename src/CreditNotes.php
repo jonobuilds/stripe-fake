@@ -141,7 +141,7 @@ final readonly class CreditNotes implements Endpoints
             throw StripeError::refusedValue('A void invoice takes no credit note.', 'invoice');
         }
         if (is_int($given['effective_at'] ?? null) && $given['effective_at'] < ($invoice->finalizedAt() ?? 0)) {
-            throw StripeError::billingRule('A credit note cannot count from before its invoice was final.');
+            throw StripeError::billingRule("Specified effective date must be after the associated invoice's `finalized_at`.");
         }
         $amount = $given['amount'] ?? null;
         if (is_int($amount) && $amount < 1) {

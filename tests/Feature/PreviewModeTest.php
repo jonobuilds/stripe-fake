@@ -58,8 +58,10 @@ it('previews a schedule that does not exist', function () {
     $phase = ['items' => [['price' => monthly(5000), 'quantity' => 2]]];
     $schedule = fn (array $phase): array => ['customer' => customer(), 'schedule_details' => ['phases' => [$phase]]];
 
+    $tomorrow = time() + 86400;
+
     expect(previewOf($schedule($phase + ['start_date' => 'now']))->total)->toBe(10000)
-        ->and(previewOf($schedule($phase + ['start_date' => time() + 86400]))->period_start)->toBe(time() + 86400)
+        ->and(previewOf($schedule($phase + ['start_date' => $tomorrow]))->period_start)->toBe($tomorrow)
         ->and(refusedPreview($schedule(['items' => [['price' => 'price_unknown']], 'start_date' => 'now']))[1])->toBe('schedule_details[phases][0][items][0][price]')
         ->and(stripe()->subscriptionSchedules->all()->data)->toBe([]);
 });
