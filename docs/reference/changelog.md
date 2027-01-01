@@ -11,7 +11,7 @@ The local server has its own version on npm. From 0.11.0 on, it is next to the d
 
 ## 0.18.0 {#v0-18-0}
 
-Not released yet · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.17.0...main)
+1 January 2027 · npm 0.9.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.17.0...v0.18.0)
 
 For stripe-fake 0.18.0, thousands of requests were sent to Stripe test mode and to the fake, each with one parameter changed, and the answers were compared: payments and billing first, then Connect, Issuing, Treasury and Terminal. Where the fake took something that Stripe refuses, a test could pass although the application was wrong. Most of those places are closed now.
 
@@ -34,11 +34,14 @@ Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrad
 - Lists of disputes by an unknown charge, and of Checkout Sessions by an unknown payment, are empty instead of an error.
 - A missing field of a Radar signal gives Stripe's error.
 
+For the local server and the helpers of other languages, all of this needs version 0.9.0 or later of the npm package, or of the Docker image. The Rust crate and the helpers for Python, Ruby and Go have not changed.
+
 ### Answers that are different
 
 **Checkout and payment links**
 
 - Settings that do not fit together are refused, such as `submit_type: pay` for a subscription, `customer_update` without a customer, a dropdown without options, or a text about a shipping address that is not asked for.
+- `tax_id_collection` for an existing customer needs `customer_update[name]`, and `customer_update[address]` when the customer has no address.
 - A payment link with a recurring price takes no `payment_intent_data`, `invoice_creation` or `customer_creation`, and only payment methods that can renew it. A payment link only takes payment methods for its currency.
 
 **Payments**
@@ -53,7 +56,6 @@ Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrad
 - Lines of an invoice are worded as Stripe words them: `1 × Gold (at $20.00 / month)`, `2 × Gold (Tier 2 at $0.80 / month)` or `Free trial for 1 × Gold`.
 - `due_date` and `days_until_due` are refused on an invoice that is not sent, and `days_until_due` in a schedule that does not send its invoices.
 - An invoice item needs an amount or a price.
-
 - The `effective_at` of a credit note has to be after its invoice was finalized.
 
 **Connected accounts**
@@ -67,6 +69,7 @@ Most tests that pass on 0.17.0 need no change. The [upgrade guide](/guide/upgrad
 **Issuing, Treasury and Terminal**
 
 - Addresses, phone numbers, currencies, spending limits and the details of a purchase have Stripe's limits.
+- The evidence of an Issuing dispute needs a `reason`.
 - Money in and out of a financial account needs complete bank details, and an address for a wire.
 - Locations, readers, their configurations and what a reader shows are checked as at Stripe.
 

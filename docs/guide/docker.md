@@ -18,7 +18,7 @@ The server is now at `http://localhost:12111`. You need no Stripe account and no
 curl http://localhost:12111/v1/customers -u sk_test_anything: -d email=ada@example.com
 ```
 
-The image has the same program as the npm package, and the same version. In a project, name that version, such as `ghcr.io/jonobuilds/stripe-fake:0.8.0`, so that your tests don't change by themselves.
+The image has the same program as the npm package, and the same version. In a project, name that version, such as `ghcr.io/jonobuilds/stripe-fake:0.9.0`, so that your tests don't change by themselves.
 
 ::: warning Experimental
 Like the server itself, the image can still change in any release.
@@ -43,7 +43,7 @@ services:
         condition: service_healthy
 
   stripe-fake:
-    image: ghcr.io/jonobuilds/stripe-fake:0.8.0
+    image: ghcr.io/jonobuilds/stripe-fake:0.9.0
     command: --forward-to=http://app:3000/stripe/webhook
     ports:
       - 127.0.0.1:12111:12111
@@ -105,7 +105,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       stripe-fake:
-        image: ghcr.io/jonobuilds/stripe-fake:0.8.0
+        image: ghcr.io/jonobuilds/stripe-fake:0.9.0
         ports:
           - 12111:12111
     steps:
