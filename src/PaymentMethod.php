@@ -135,6 +135,15 @@ final class PaymentMethod
         $this->expiryYear = (int) date('Y', $this->created) + 1;
     }
 
+    /**
+     * A card is good until the end of its last month. Stripe looks at the real time, also for a customer with a test clock. Checked in Stripe
+     * test mode on 2027-01-02.
+     */
+    public function hasExpired(): bool
+    {
+        return $this->type() === PaymentTypes::CARD && $this->expiryYear * 100 + $this->expiryMonth < (int) gmdate('Ym', Clock::now());
+    }
+
     /** One of the types in PaymentTypes. */
     public function type(): string
     {

@@ -59,7 +59,19 @@ Subscriptions and invoices take `request_three_d_secure` in `payment_settings`, 
 
 ### Cards past their expiry date {#expired-cards}
 
-A saved card can still be charged after its expiry date. Stripe leaves that to the bank, which has often sent a new card with the same number by then. The fake does the same, so a renewal does not fail because time has passed. To test an expired card, plan the decline:
+A card works until the end of the month in which it expires. After that, Stripe's test mode declines it with `expired_card`, for payments, setups, invoices and renewals. The fake does the same once [time has passed](/guide/time):
+
+```php
+$client->paymentMethods->update($card->id, ['card' => ['exp_month' => 1, 'exp_year' => 2027]]);
+
+$stripe->timePasses('2 months');
+
+$client->paymentIntents->create([/* … */ 'off_session' => true]); // throws a CardException with expired_card
+```
+
+The card is authenticated first, when the bank or your code asks for that. A subscription with a trial still starts, and its `pending_setup_intent` needs another card.
+
+Only the time of the whole fake counts. As at Stripe, a card does not expire on a [test clock](/guide/subscriptions#test-clocks), and not by `renews()` either. To decline a card as expired without letting time pass, plan it:
 
 ```php
 $stripe->nextConfirmation()->declines('expired_card');

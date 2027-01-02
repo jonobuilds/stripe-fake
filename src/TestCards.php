@@ -386,7 +386,7 @@ final class TestCards
     {
         $usual = self::payment($card, isOffSession: false);
 
-        return $usual->outcome === Outcome::RequiresAction ? self::declineAfterwards($card->testCard) : $usual->code;
+        return ($usual->outcome === Outcome::RequiresAction ? self::declineAfterwards($card->testCard) : $usual->code) ?? ($card->hasExpired() ? 'expired_card' : null);
     }
 
     /** Whether it was issued in India, where the rules for recurring payments are stricter. See IndianMandate. */
@@ -495,7 +495,7 @@ final class TestCards
      */
     public static function payment(PaymentMethod $card, bool $isOffSession): PlannedOutcome
     {
-        return match ($card->testCard) {
+        return self::unlessExpired($card, match ($card->testCard) {
             self::ALWAYS_AUTHENTICATE, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             self::ALREADY_SET_UP => new PlannedOutcome($isOffSession ? Outcome::Succeeds : Outcome::RequiresAction),
             // Also without a customer. Checked in Stripe test mode on 2026-12-28.
@@ -509,18 +509,24 @@ final class TestCards
                 self::asks($card->testCard) => new PlannedOutcome(Outcome::RequiresAction),
                 default => self::ordinary($card),
             },
-        };
+        });
     }
 
     /** How setting this card up ends. Checked in Stripe test mode on 2026-12-28. */
     public static function setup(PaymentMethod $card, string $usage): PlannedOutcome
     {
-        return match ($card->testCard) {
+        return self::unlessExpired($card, match ($card->testCard) {
             // For payments on session there is nothing to authenticate yet. Checked in Stripe test mode on 2026-12-30.
             self::AUTHENTICATE_UNLESS_SET_UP => new PlannedOutcome($usage === 'on_session' ? Outcome::Succeeds : Outcome::RequiresAction),
             self::ALWAYS_AUTHENTICATE, self::ALREADY_SET_UP, self::THREE_D_SECURE => new PlannedOutcome(Outcome::RequiresAction),
             default => self::asks($card->testCard) ? new PlannedOutcome(Outcome::RequiresAction) : self::ordinary($card),
-        };
+        });
+    }
+
+    /** A card that would be charged or saved is declined after its expiry date. Authentication comes first. Checked in Stripe test mode on 2027-01-02. */
+    public static function unlessExpired(PaymentMethod $card, PlannedOutcome $planned): PlannedOutcome
+    {
+        return $planned->outcome === Outcome::Succeeds && $card->hasExpired() ? new PlannedOutcome(Outcome::Declines, 'expired_card') : $planned;
     }
 
     /**

@@ -248,7 +248,7 @@ final readonly class Pauses
         if ($subscription->pendingSetup !== null && ! in_array($subscription->pendingSetup->status, ['succeeded', 'canceled'], true)) {
             $this->setups->giveUp($subscription->pendingSetup, 'abandoned');
         }
-        [$subscription->pendingSetup] = $this->setups->forSubscription($subscription, null, false, Parameters::ofPage(RecordedRequest::fromStripePhp('POST', "/v1/subscriptions/{$subscription->id}/resume", [], [], 0)));
+        [$subscription->pendingSetup] = $this->setups->forSubscription($subscription, null, false);
     }
 
     private function tellOfInvoice(Invoice $invoice): void
@@ -317,7 +317,7 @@ final readonly class Pauses
             if (! in_array($setup->status, ['succeeded', 'canceled'], true)) {
                 $this->setups->giveUp($setup, 'abandoned');
             }
-            [$subscription->pendingSetup] = $this->setups->forSubscription($subscription, null, false, $params);
+            [$subscription->pendingSetup] = $this->setups->forSubscription($subscription, null, false);
         }
         $this->events->changed('customer.subscription.updated', $before, $subscription);
         $this->events->record('customer.subscription.resumed', $subscription);
