@@ -12,7 +12,6 @@ Most of the fake was compared with Stripe test mode. The answers on this page we
 | --- | --- | --- |
 | Raising an authorisation | it follows the documentation. Only Visa, Mastercard and American Express | the account used for the comparison may not do it. What Stripe refuses before it asks the bank was checked |
 | Capturing after the authorisation expired | 400 `charge_expired_for_capture`. The payment has the `cancellation_reason` `expired`, or `automatic` before 2025-03-31.basil | test mode cannot let an authorisation expire. `capture_charge_authorization_expired` is also documented. The error message says it is unconfirmed |
-| Charging a saved card [after its expiry date](/guide/saved-cards#expired-cards) | allowed | the bank decides. It was compared with a test clock only, where a card was still charged in the month after its last one |
 | Changing `transfer_data` after a payment attempt | allowed until the money is taken | not documented. The other fields were compared |
 | Confirming with a card that Stripe refuses | the error describes the payment | seen in test mode only for the card of another customer, one that has paid and one that was declined |
 | Expanding the charge of a card payment that is `processing` | the test fails | never seen in test mode |

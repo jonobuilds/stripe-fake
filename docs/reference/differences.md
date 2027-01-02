@@ -12,6 +12,8 @@ Stripe does not always do what its documentation says. These cases were found by
 | --- | --- |
 | `payment_method_types` from 2026-09-30.endive | 400 without the documented code |
 | Declines for `expired_card`, `incorrect_cvc` and `processing_error` | a decline code as well as the error code |
+| A card after its expiry date, for a customer with a test clock | still charged while the real date is before it. Only the real date counts |
+| A subscription with a trial whose card is declined | starts as `trialing`, and its `pending_setup_intent` is at `requires_payment_method`, also with `error_if_incomplete` |
 | Changing `metadata` or `description` on a canceled payment | allowed |
 | Changing the amount while authentication waits | allowed, and the payment goes back to `requires_confirmation` |
 | A payment whose card was detached before it was confirmed | 400 `payment_method_unexpected_state`, and the payment loses its card |

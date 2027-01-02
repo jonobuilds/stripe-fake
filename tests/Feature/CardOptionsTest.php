@@ -53,19 +53,76 @@ it('refuses any other kind', function (string $kind, ?string $code): void {
 })->with([['sometimes', null], ['1', null], ['', 'parameter_invalid_empty']]);
 
 // The bank decides about an old card, and usually has sent a new one. Compared with a test clock on 2026-12-30.
-it('still charges a card after its expiry date', function (): void {
-    stripe()->paymentMethods->update($this->card, ['card' => ['exp_month' => (int) date('n'), 'exp_year' => (int) date('Y')]]);
+/** The card is good until the end of this month. */
+function expiresThisMonth(string $card): void
+{
+    stripe()->paymentMethods->update($card, ['card' => ['exp_month' => (int) gmdate('n'), 'exp_year' => (int) gmdate('Y')]]);
+}
+
+it('charges a card in its last month, and declines it after that', function (bool $isOffSession): void {
+    expiresThisMonth($this->card);
+    $pay = fn (): PaymentIntent => stripe()->paymentIntents->create(confirmed($this->card, ['customer' => $this->customer, 'off_session' => $isOffSession]));
+    expect($pay()->status)->toBe('succeeded');
+
+    $this->fake->timePasses('32 days');
+
+    $error = thrownBy($pay);
+    expect($error)->toBeInstanceOf(CardException::class)
+        ->and($error->getStripeCode())->toBe('expired_card')
+        ->and($error->getError()->payment_intent->status)->toBe('requires_payment_method')
+        ->and(stripe()->charges->retrieve($error->getError()->charge)->failure_code)->toBe('expired_card');
+})->with([true, false]);
+
+it('declines an expired card only after authentication', function (): void {
+    expiresThisMonth($this->card);
+    $this->fake->timePasses('32 days');
+    $options = ['payment_method' => $this->card, 'customer' => $this->customer, 'confirm' => true, 'return_url' => 'https://shop.test', 'payment_method_options' => ['card' => ['request_three_d_secure' => 'any']]];
+    $payment = stripe()->paymentIntents->create($options + ['amount' => 1000, 'currency' => 'gbp']);
+    $setup = stripe()->setupIntents->create($options);
+    expect([$payment->status, $setup->status])->toBe(['requires_action', 'requires_action']);
+
+    $this->fake->browser($payment->id)->completesAuthentication();
+    $this->fake->browserSetup($setup->id)->completesAuthentication();
+
+    expect(stripe()->paymentIntents->retrieve($payment->id)->last_payment_error->code)->toBe('expired_card')
+        ->and(stripe()->setupIntents->retrieve($setup->id)->last_setup_error->code)->toBe('expired_card');
+});
+
+it('does not set up an expired card, but starts the trial of a subscription with it', function (): void {
+    expiresThisMonth($this->card);
+    $this->fake->timePasses('32 days');
+
+    $error = thrownBy(fn () => stripe()->setupIntents->create(['customer' => $this->customer, 'payment_method' => $this->card, 'confirm' => true, 'return_url' => 'https://shop.test']));
+    $subscription = subscribe(null, ['customer' => $this->customer, 'default_payment_method' => $this->card, 'trial_period_days' => 3, 'expand' => ['pending_setup_intent']]);
+
+    expect($error->getStripeCode())->toBe('expired_card')
+        ->and($subscription->status)->toBe('trialing')
+        ->and($subscription->pending_setup_intent->status)->toBe('requires_payment_method')
+        ->and($subscription->pending_setup_intent->last_setup_error->code)->toBe('expired_card');
+});
+
+it('renews a subscription until its card expires, unless the bank sends a new one', function (bool $isRenewed, string $status): void {
+    expiresThisMonth($this->card);
+    $subscription = subscribe(null, ['customer' => $this->customer, 'default_payment_method' => $this->card]);
+    $isRenewed && $this->fake->renewCard($this->card, expMonth: 12, expYear: (int) gmdate('Y') + 3);
+
+    $this->fake->timePasses('32 days');
+
+    expect(again($subscription)->status)->toBe($status);
+})->with([[false, 'past_due'], [true, 'active']]);
+
+it('does not count the time of a single subscription or a test clock for the expiry date', function (): void {
+    expiresThisMonth($this->card);
     $subscription = subscribe(null, ['customer' => $this->customer, 'default_payment_method' => $this->card]);
 
-    foreach ([1, 2] as $month) {
-        $this->fake->subscription($subscription->id)->renews();
-    }
+    $this->fake->subscription($subscription->id)->renews();
+    $this->fake->subscription($subscription->id)->renews();
 
     expect(again($subscription)->status)->toBe('active')
         ->and($this->fake->timesCaptured())->toBe(3);
 });
 
-it('declines a card after its expiry date when the test says so', function (): void {
+it('declines a card as expired when the test says so', function (): void {
     $this->fake->nextConfirmation()->declines('expired_card');
 
     $error = thrownBy(fn () => stripe()->paymentIntents->create(confirmed($this->card, ['customer' => $this->customer, 'off_session' => true])));

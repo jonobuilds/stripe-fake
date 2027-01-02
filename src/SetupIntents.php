@@ -280,7 +280,7 @@ final class SetupIntents implements Endpoints
      *
      * @return array{SetupIntent|null, bool} The setup, unless a bank account needs none, and whether the response is lost.
      */
-    public function forSubscription(Subscription $subscription, ?PaymentMethod $card, bool $isConfirmed, Parameters $params): array
+    public function forSubscription(Subscription $subscription, ?PaymentMethod $card, bool $isConfirmed): array
     {
         $setup = new SetupIntent('off_session', $subscription->customer, null, $subscription->account);
         $setup->subscription = $subscription;
@@ -310,7 +310,15 @@ final class SetupIntents implements Endpoints
         $setup->paymentMethod = $card->id;
         $planned = $this->outcomes->take() ?? ($setup->types->wantAuthentication($card) ? new PlannedOutcome(Outcome::RequiresAction) : TestCards::setup($card, $setup->usage));
         if ($planned->code !== null) {
-            throw $params->unsupported('a card that is declined while Stripe sets it up for a subscription');
+            $setup->status = 'requires_confirmation'; // The subscription starts all the same. Checked in Stripe test mode on 2027-01-02.
+            $this->events->record('setup_intent.created', $setup);
+            $this->vault->wasDeclined($card->id);
+            $setup->start();
+            $setup->fail(CardDecline::error($planned->code));
+            $this->note($setup, 'failed', $card);
+            $this->events->setup($setup);
+
+            return [$setup, false];
         }
         $card->isUsed = true;
         $setup->start();
@@ -524,6 +532,7 @@ final class SetupIntents implements Endpoints
         if ($card !== null && $card->type() === PaymentTypes::CARD) {
             $usual = TestCards::setup($card, $setup->usage);
             $code = $usual->outcome !== Outcome::RequiresAction ? $usual->code : (TestCards::declineAfterwards($card->testCard) === 'generic_decline' ? 'generic_decline' : null);
+            $code ??= $card->hasExpired() ? 'expired_card' : null;
         }
         if ($card !== null && $code !== null) {
             $this->vault->wasDeclined($card->id);
@@ -543,7 +552,7 @@ final class SetupIntents implements Endpoints
     {
         $planned = TestCards::setup($card, $setup->usage);
 
-        return $planned->outcome === Outcome::RequiresAction && $setup->types->authenticatedElsewhere() !== null ? new PlannedOutcome(Outcome::Succeeds) : $planned;
+        return $planned->outcome === Outcome::RequiresAction && $setup->types->authenticatedElsewhere() !== null ? TestCards::unlessExpired($card, new PlannedOutcome(Outcome::Succeeds)) : $planned;
     }
 
     private function agreed(SetupIntent $setup, ?PaymentMethod $method): void

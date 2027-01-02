@@ -514,7 +514,7 @@ final readonly class Subscriptions implements Endpoints
             $subscription->cancelAtPeriodEnd(); // There every update renews the time of the cancellation. Checked in Stripe test mode on 2026-12-28.
         }
         $newCard = $params->has('default_payment_method') ? $newCard : $subscription->defaultPaymentMethod;
-        $isLost = ($newCard !== $subscription->defaultPaymentMethod || $newSource !== $subscription->defaultSource) && $this->useCard($subscription, $newCard, $newSource, $params);
+        $isLost = ($newCard !== $subscription->defaultPaymentMethod || $newSource !== $subscription->defaultSource) && $this->useCard($subscription, $newCard, $newSource);
         // With the flexible billing mode, Stripe says nothing about a discount that a list leaves out. Only a single coupon or code takes the place of another one.
         // Checked in Stripe test mode on 2026-12-28.
         $began = $isLater ? $after->discounts : $after->allDiscounts();
@@ -825,7 +825,7 @@ final readonly class Subscriptions implements Endpoints
         $card = $this->cardToSetUp($subscription, $customer);
         $isLost = false;
         if ($isCardNeeded || $card !== null) {
-            [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, $behaviour !== 'default_incomplete', $params);
+            [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, $behaviour !== 'default_incomplete');
             $subscription->pendingSetup = $setup?->status === 'succeeded' ? null : $setup;
         }
         $subscription->status = $subscription->trialEnd === null ? 'active' : 'trialing';
@@ -889,7 +889,7 @@ final readonly class Subscriptions implements Endpoints
      *
      * @return bool Whether the response is lost.
      */
-    private function useCard(Subscription $subscription, ?string $newCard, ?string $newSource, Parameters $params): bool
+    private function useCard(Subscription $subscription, ?string $newCard, ?string $newSource): bool
     {
         $previous = $subscription->pendingSetup;
         if ($previous !== null && ! in_array($previous->status, ['succeeded', 'canceled'], true)) {
@@ -898,7 +898,7 @@ final readonly class Subscriptions implements Endpoints
         $subscription->defaultPaymentMethod = $newCard;
         $subscription->defaultSource = $newSource;
         $card = $this->cardToSetUp($subscription, $this->vault->customer($subscription->customer, $subscription->account));
-        [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, true, $params);
+        [$setup, $isLost] = $this->setups->forSubscription($subscription, $card, true);
         if ($setup !== null && $setup->status !== 'succeeded') {
             $subscription->pendingSetup = $setup;
         }
