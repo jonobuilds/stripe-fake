@@ -21,6 +21,7 @@ Your application needs no change, because it talks to Stripe and not to the fake
 ## Low impact changes
 
 - [Settings that do not fit together](#settings-that-do-not-fit)
+- [Cards past their expiry date](#cards-past-their-expiry-date), from 0.18.1 on
 - [Tax IDs of existing customers in Checkout](#tax-ids-in-checkout)
 - [Evidence of a dispute](#evidence-of-a-dispute)
 - [Everything else](#everything-else)
@@ -37,10 +38,10 @@ Until 1.0, Composer does not go from 0.17 to 0.18 by itself. Ask for the new ver
 composer require --dev jonobuilds/stripe-fake:^0.18
 ```
 
-If you use the [local server](/guide/local-server) from npm, version 0.9.0 is the one with these changes. The [Docker image](/guide/docker) has the same version:
+If you use the [local server](/guide/local-server) from npm, version 0.9.1 is the one with all of these changes. The [Docker image](/guide/docker) has the same version:
 
 ```bash
-npm install --save-dev stripe-fake@^0.9
+npm install --save-dev stripe-fake@^0.9.1
 ```
 
 The Rust crate and the helpers for Python, Ruby and Go have not changed. They work with the new server.
@@ -83,6 +84,20 @@ Many errors have Stripe's own words, and those about something unknown no longer
 **Likelihood of impact: low**
 
 Checkout Sessions, payment links, configurations of the customer portal, schedules and invoices refuse what Stripe refuses. If a test fails with such an error, your application would have failed at Stripe. Correct the request. The [changelog](/reference/changelog#v0-18-0) names the most likely ones.
+
+### Cards past their expiry date {#cards-past-their-expiry-date}
+
+**Likelihood of impact: low**, and only from 0.18.1 on
+
+A saved card is declined with `expired_card` once the time of the fake is past its last month. Cards made from Stripe's test cards expire in December of the next year, so this only concerns tests that let more than a year pass, with `timePasses()`, `timeFollows()` or a local server whose time runs. If the decline is not what you test, give the card a later date first:
+
+```php
+$client->paymentMethods->update($card->id, ['card' => ['exp_month' => 12, 'exp_year' => 2034]]); // [!code ++]
+
+$stripe->timePasses('2 years');
+```
+
+`renews()` and test clocks don't make a card expire. [More about expired cards](/guide/saved-cards#expired-cards).
 
 ### Tax IDs of existing customers in Checkout {#tax-ids-in-checkout}
 
