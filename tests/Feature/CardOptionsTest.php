@@ -52,7 +52,6 @@ it('refuses any other kind', function (string $kind, ?string $code): void {
         ->and([$error->getStripeCode(), $error->getError()->param])->toBe([$code, 'off_session']);
 })->with([['sometimes', null], ['1', null], ['', 'parameter_invalid_empty']]);
 
-// The bank decides about an old card, and usually has sent a new one. Compared with a test clock on 2026-12-30.
 /** The card is good until the end of this month. */
 function expiresThisMonth(string $card): void
 {

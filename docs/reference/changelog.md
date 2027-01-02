@@ -9,6 +9,27 @@ The newest release is at the top. Before you update, read the [upgrade guide](/g
 
 The local server has its own version on npm. From 0.11.0 on, it is next to the date.
 
+## 0.18.1 {#v0-18-1}
+
+2 January 2027 · npm 0.9.1 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.18.0...v0.18.1)
+
+stripe-fake 0.18.1 declines saved cards after their expiry date, as Stripe does. Before, the fake still charged them, so a test could pass on a payment that Stripe would decline.
+
+Most tests need no change. Only those that let time pass beyond the last month of a card can meet the difference.
+
+### Fixed
+
+- **An expired card is declined** with `expired_card`, for payments, setups, invoices and renewals. A card works until the end of the month in which it expires, and authentication comes first when the bank or your code asks for it. [More about expired cards](/guide/saved-cards#expired-cards).
+- **A trial starts with a card that is declined**, as at Stripe, and its `pending_setup_intent` needs another card. Before, the fake refused this as not supported, also after `nextSetup()->declines()`.
+
+The documentation said that Stripe still charges an expired card. That is only true for a customer with a test clock, while the real date is before the expiry date. It was corrected after trying expired cards in Stripe test mode.
+
+For the local server and the helpers of other languages, this needs version 0.9.1 or later of the npm package, or of the Docker image. The Rust crate and the helpers for Python, Ruby and Go have not changed.
+
+### Answers that are different
+
+- After `timePasses()` or `timeFollows()`, or on a local server whose time runs, a payment with an expired card is declined and its subscription can become `past_due`. Cards made from Stripe's test cards expire in December of the next year. If your test covers more time, [give the card a later date](/guide/upgrade#cards-past-their-expiry-date), or call `renewCard()`. Test clocks and `renews()` don't make a card expire.
+
 ## 0.18.0 {#v0-18-0}
 
 1 January 2027 · npm 0.9.0 · [All changes on GitHub](https://github.com/jonobuilds/stripe-fake/compare/v0.17.0...v0.18.0)

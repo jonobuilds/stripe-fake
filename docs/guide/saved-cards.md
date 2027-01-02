@@ -59,10 +59,10 @@ Subscriptions and invoices take `request_three_d_secure` in `payment_settings`, 
 
 ### Cards past their expiry date {#expired-cards}
 
-A card works until the end of the month in which it expires. After that, Stripe's test mode declines it with `expired_card`, for payments, setups, invoices and renewals. The fake does the same once [time has passed](/guide/time):
+A card works until the end of the month in which it expires. After that, Stripe's test mode declines it with `expired_card`, for payments, setups, invoices and renewals. Since 0.18.1, the fake does the same once [time has passed](/guide/time). Before that, it still charged the card:
 
 ```php
-$client->paymentMethods->update($card->id, ['card' => ['exp_month' => 1, 'exp_year' => 2027]]);
+$client->paymentMethods->update($card->id, ['card' => ['exp_month' => date('n'), 'exp_year' => date('Y')]]); // this month
 
 $stripe->timePasses('2 months');
 
